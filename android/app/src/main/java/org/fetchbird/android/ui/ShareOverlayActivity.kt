@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,8 +27,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,26 +50,29 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Wifi
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,7 +101,13 @@ import org.fetchbird.android.domain.model.SocialMediaFormatOption
 import org.fetchbird.android.domain.util.FormatUtils
 import org.fetchbird.android.engine.SocialUrlClassifier
 import org.fetchbird.android.storage.saf.SafManager
-import org.fetchbird.android.ui.components.StatusBadge
+import org.fetchbird.android.ui.components.PrimaryButton
+import org.fetchbird.android.ui.components.SecondaryButton
+import org.fetchbird.android.ui.components.StatusIndicator
+import org.fetchbird.android.ui.theme.FetchBirdDimensions
+import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdShapes
+import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTheme
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
@@ -242,7 +255,7 @@ private fun ShareOverlaySheetHost(
                     filename = if (activeExt != null) "$base.$activeExt" else meta.suggestedFilename
                 }
             }.onFailure { err ->
-                probeError = err.message ?: "Failed to extract metadata"
+                probeError = err.message ?: "Could not inspect link"
             }
             isProbing = false
         }
@@ -325,7 +338,7 @@ private fun ShareOverlaySheetHost(
                 probed = resolvedProbe
             )
             onEnqueued(
-                if (startImmediately) "Downloading '$finalName' in background"
+                if (startImmediately) "Downloading '$finalName'"
                 else "Added '$finalName' to queue"
             )
         }
@@ -364,8 +377,8 @@ private fun ShareOverlaySheetHost(
         ) {
             Surface(
                 color = FetchbirdTokens.Surface,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                tonalElevation = 8.dp,
+                shape = FetchBirdShapes.SheetTop,
+                border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = sheetMaxHeight)
@@ -374,24 +387,24 @@ private fun ShareOverlaySheetHost(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) { /* Absorb clicks inside the sheet */ }
+                    ) { }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Drag handle & compact header
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(FetchbirdTokens.SurfaceContainerLow)
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .background(FetchbirdTokens.SurfaceContainer)
+                            .padding(horizontal = FetchBirdSpacing.Lg, vertical = FetchBirdSpacing.Md),
+                        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                     ) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
-                                .width(40.dp)
+                                .width(36.dp)
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(FetchbirdTokens.Outline.copy(alpha = 0.5f))
+                                .background(FetchbirdTokens.OutlineVariant)
                         )
 
                         Row(
@@ -402,20 +415,22 @@ private fun ShareOverlaySheetHost(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = FetchBirdSpacing.Sm)
                             ) {
                                 val platformLabel = probed?.socialPlatform
-                                    ?: if (initialIsSocial) SocialUrlClassifier.detectPlatformLabel(sharedUrl) else "Direct HTTP"
-                                StatusBadge(
-                                    text = platformLabel.uppercase(),
+                                    ?: if (initialIsSocial) SocialUrlClassifier.detectPlatformLabel(sharedUrl) else "Direct link"
+                                StatusIndicator(
+                                    text = platformLabel,
                                     textColor = FetchbirdTokens.OnPrimaryContainer,
                                     containerColor = FetchbirdTokens.PrimaryContainer
                                 )
                                 probed?.durationSeconds?.let { dur ->
-                                    StatusBadge(
+                                    StatusIndicator(
                                         text = FormatUtils.formatEta(dur),
-                                        textColor = FetchbirdTokens.Secondary,
-                                        containerColor = FetchbirdTokens.SurfaceContainerHighest
+                                        textColor = FetchbirdTokens.OnSurfaceVariant,
+                                        containerColor = FetchbirdTokens.Surface
                                     )
                                 }
                                 if (isProbing) {
@@ -425,51 +440,43 @@ private fun ShareOverlaySheetHost(
                                         color = FetchbirdTokens.Primary
                                     )
                                     Text(
-                                        text = "Extracting...",
-                                        style = FetchbirdType.LabelSm,
+                                        text = "Checking formats...",
+                                        style = FetchbirdType.Supporting,
                                         color = FetchbirdTokens.Primary
                                     )
                                 } else {
                                     val estSize = activeFormat?.approxSizeBytes ?: probed?.contentLength
                                     if (estSize != null && estSize > 0L) {
-                                        StatusBadge(
+                                        Text(
                                             text = FormatUtils.formatBytes(estSize),
-                                            textColor = FetchbirdTokens.OnSurface,
-                                            containerColor = FetchbirdTokens.SurfaceContainerHigh
+                                            style = FetchbirdType.MonoMetricSm,
+                                            color = FetchbirdTokens.OnSurfaceVariant
                                         )
                                     }
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(FetchbirdTokens.SurfaceContainerHigh)
-                                        .clickable { onOpenInMainApp(sharedUrl) },
-                                    contentAlignment = Alignment.Center
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onOpenInMainApp(sharedUrl) },
+                                    modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                        contentDescription = "Open Full Screen",
+                                        contentDescription = "Open full screen",
                                         tint = FetchbirdTokens.OnSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(FetchBirdIconSizes.Md)
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(FetchbirdTokens.SurfaceContainerHigh)
-                                        .clickable { animateAndDismiss() },
-                                    contentAlignment = Alignment.Center
+                                IconButton(
+                                    onClick = { animateAndDismiss() },
+                                    modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Close,
                                         contentDescription = "Close",
                                         tint = FetchbirdTokens.OnSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(FetchBirdIconSizes.Md)
                                     )
                                 }
                             }
@@ -480,23 +487,23 @@ private fun ShareOverlaySheetHost(
                                 ?.substringBeforeLast('.')
                                 ?.takeIf { it.isNotBlank() && it != "watch" && it != "video" }
                                 ?: titleHint
-                                ?: "Fetchbird Quick Download"
+                                ?: "Download link"
                             Text(
                                 text = headerTitle,
-                                style = FetchbirdType.HeadlineSm,
+                                style = FetchbirdType.SectionHeading,
                                 color = FetchbirdTokens.OnSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subtitleText = buildString {
                                 probed?.uploader?.takeIf { it.isNotBlank() }?.let {
-                                    append("@$it • ")
+                                    append("@$it · ")
                                 }
                                 append(sharedUrl)
                             }
                             Text(
                                 text = subtitleText,
-                                style = FetchbirdType.LabelSm,
+                                style = FetchbirdType.Supporting,
                                 color = FetchbirdTokens.OnSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -504,130 +511,146 @@ private fun ShareOverlaySheetHost(
                         }
                     }
 
+                    HorizontalDivider(color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.6f))
+
                     // Scrollable options body
                     Column(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(horizontal = FetchBirdSpacing.Lg, vertical = FetchBirdSpacing.Md),
+                        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
                     ) {
                         if (probeError != null) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(FetchbirdTokens.Error.copy(alpha = 0.14f))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                color = FetchbirdTokens.ErrorContainer,
+                                shape = FetchBirdShapes.Chip
                             ) {
-                                Text(
-                                    text = probeError!!,
-                                    style = FetchbirdType.BodySm,
-                                    color = FetchbirdTokens.Error,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                )
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(FetchbirdTokens.SurfaceContainerHigh)
-                                        .clickable { triggerProbe(sharedUrl) }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Retry", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Primary)
+                                    Text(
+                                        text = probeError!!,
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.OnErrorContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = FetchBirdSpacing.Sm)
+                                    )
+                                    TextButton(
+                                        onClick = { triggerProbe(sharedUrl) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, tint = FetchbirdTokens.OnErrorContainer, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Retry", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnErrorContainer)
+                                    }
                                 }
                             }
                         }
 
                         // Format Type Switch + Quality Grid
                         if (isMediaSheet && availableOptions.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                // Video vs Audio Segmented Selector
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(FetchbirdTokens.SurfaceContainerLow)
-                                        .padding(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                                Surface(
+                                    color = FetchbirdTokens.SurfaceContainer,
+                                    shape = FetchBirdShapes.Input,
+                                    border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
                                 ) {
-                                    listOf(
-                                        Triple(false, "Video Quality", Icons.Outlined.Videocam),
-                                        Triple(true, "Audio Only", Icons.Outlined.Audiotrack)
-                                    ).forEach { (audioTab, label, icon) ->
-                                        val active = isAudioMode == audioTab
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(if (active) FetchbirdTokens.Primary else Color.Transparent)
-                                                .clickable {
-                                                    if (isAudioMode != audioTab) {
-                                                        val targetList = if (audioTab) audioOptions else videoOptions
-                                                        targetList.firstOrNull()?.let { selectFormat(it) }
-                                                            ?: run { isAudioMode = audioTab }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(FetchBirdSpacing.Xs),
+                                        horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                                    ) {
+                                        listOf(
+                                            Triple(false, "Video", Icons.Outlined.Videocam),
+                                            Triple(true, "Audio only", Icons.Outlined.Audiotrack)
+                                        ).forEach { (audioTab, label, icon) ->
+                                            val active = isAudioMode == audioTab
+                                            Surface(
+                                                color = if (active) FetchbirdTokens.Surface else FetchbirdTokens.SurfaceContainer,
+                                                shape = FetchBirdShapes.Chip,
+                                                border = if (active) BorderStroke(1.dp, FetchbirdTokens.OutlineVariant) else null,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 42.dp)
+                                                    .clip(FetchBirdShapes.Chip)
+                                                    .clickable(role = Role.Tab) {
+                                                        if (isAudioMode != audioTab) {
+                                                            val targetList = if (audioTab) audioOptions else videoOptions
+                                                            targetList.firstOrNull()?.let { selectFormat(it) }
+                                                                ?: run { isAudioMode = audioTab }
+                                                        }
                                                     }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        tint = if (active) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = label,
+                                                        style = FetchbirdType.NavLabel,
+                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (active) FetchbirdTokens.OnSurface else FetchbirdTokens.OnSurfaceVariant
+                                                    )
                                                 }
-                                                .padding(vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (active) FetchbirdTokens.OnPrimary else FetchbirdTokens.OnSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = label,
-                                                style = FetchbirdType.LabelMd,
-                                                color = if (active) FetchbirdTokens.OnPrimary else FetchbirdTokens.OnSurfaceVariant
-                                            )
+                                            }
                                         }
                                     }
                                 }
 
                                 // Quality Options 2-Column Grid
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                                     filteredOptions.chunked(2).forEach { rowItems ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                                         ) {
                                             rowItems.forEach { opt ->
                                                 val isSelected = selectedFormatId == opt.id
-                                                val borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.Outline.copy(alpha = 0.25f)
-                                                val cardBg = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.45f) else FetchbirdTokens.SurfaceContainer
+                                                val borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant
+                                                val cardBg = if (isSelected) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.SurfaceContainer
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .heightIn(min = 52.dp)
+                                                        .clip(FetchBirdShapes.Chip)
                                                         .background(cardBg)
-                                                        .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-                                                        .clickable { selectFormat(opt) }
-                                                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                        .border(1.dp, borderColor, FetchBirdShapes.Chip)
+                                                        .clickable(role = Role.RadioButton) { selectFormat(opt) }
+                                                        .padding(horizontal = FetchBirdSpacing.Md, vertical = 8.dp)
                                                 ) {
                                                     Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                                         Text(
                                                             text = opt.label,
-                                                            style = FetchbirdType.LabelMd,
-                                                            color = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OnSurface,
+                                                            style = FetchbirdType.ItemTitle,
+                                                            color = if (isSelected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurface,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                         Text(
                                                             text = opt.approxSizeBytes?.let { FormatUtils.formatBytes(it) } ?: opt.ext.uppercase(),
-                                                            style = FetchbirdType.LabelSm,
-                                                            color = FetchbirdTokens.OnSurfaceVariant,
+                                                            style = FetchbirdType.Supporting,
+                                                            color = if (isSelected) FetchbirdTokens.OnPrimaryContainer.copy(alpha = 0.85f) else FetchbirdTokens.OnSurfaceVariant,
                                                             maxLines = 1
                                                         )
                                                     }
@@ -636,7 +659,7 @@ private fun ShareOverlaySheetHost(
                                                             imageVector = Icons.Outlined.CheckCircle,
                                                             contentDescription = "Selected",
                                                             tint = FetchbirdTokens.Primary,
-                                                            modifier = Modifier.size(16.dp)
+                                                            modifier = Modifier.size(18.dp)
                                                         )
                                                     }
                                                 }
@@ -652,21 +675,22 @@ private fun ShareOverlaySheetHost(
 
                         // Editable File Name
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("FILE NAME", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
+                            Text("File name", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .heightIn(min = FetchBirdDimensions.MinTouchTarget)
+                                    .clip(FetchBirdShapes.Input)
                                     .background(FetchbirdTokens.SurfaceContainer)
-                                    .border(1.dp, FetchbirdTokens.Outline.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Input)
+                                    .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.Outlined.Edit, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (filename.isEmpty()) {
-                                        Text("Target filename...", style = FetchbirdType.BodySm, color = FetchbirdTokens.Outline)
+                                        Text("Enter file name", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurfaceVariant)
                                     }
                                     BasicTextField(
                                         value = filename,
@@ -675,7 +699,7 @@ private fun ShareOverlaySheetHost(
                                             customNameEdited = true
                                         },
                                         singleLine = true,
-                                        textStyle = FetchbirdType.LabelLg.copy(color = FetchbirdTokens.OnSurface),
+                                        textStyle = FetchbirdType.ItemTitle.copy(color = FetchbirdTokens.OnSurface),
                                         cursorBrush = SolidColor(FetchbirdTokens.Primary),
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -683,11 +707,15 @@ private fun ShareOverlaySheetHost(
                             }
                         }
 
-                        // Download Options: Folder + Wi-Fi + SHA-256 + Threads
-                        Surface(color = FetchbirdTokens.SurfaceContainer, shape = RoundedCornerShape(12.dp)) {
+                        // Save Folder & Collapsible Advanced Options
+                        Surface(
+                            color = FetchbirdTokens.SurfaceContainer,
+                            shape = FetchBirdShapes.Input,
+                            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
+                        ) {
                             Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.padding(FetchBirdSpacing.Md),
+                                verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -695,7 +723,7 @@ private fun ShareOverlaySheetHost(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                        Text("SAVE TO FOLDER", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
+                                        Text("Save to", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
                                         Text(
                                             text = "${settingsState.defaultSafDisplayPath} (${FormatUtils.formatBytes(freeBytes)} free)",
                                             style = FetchbirdType.BodySm,
@@ -704,143 +732,158 @@ private fun ShareOverlaySheetHost(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(FetchbirdTokens.SurfaceContainerHigh)
-                                            .clickable { safTreeLauncher.launch(null) }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    TextButton(
+                                        onClick = { safTreeLauncher.launch(null) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                                     ) {
-                                        Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Change", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Primary)
+                                        Text("Change", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                                     }
                                 }
 
+                                HorizontalDivider(color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.5f))
+
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                        .clickable(role = Role.Button) { showAdvanced = !showAdvanced },
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Outlined.Wifi, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Wi-Fi only (skip metered)", style = FetchbirdType.LabelMd, color = FetchbirdTokens.OnSurface)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.Tune, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+                                        Text("Download options", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface)
                                     }
-                                    Switch(
-                                        checked = wifiOnly,
-                                        onCheckedChange = { wifiOnly = it },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = FetchbirdTokens.OnPrimary,
-                                            checkedTrackColor = FetchbirdTokens.TealBase
-                                        )
+                                    Icon(
+                                        imageVector = if (showAdvanced) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = if (showAdvanced) "Hide download options" else "Show download options",
+                                        tint = FetchbirdTokens.OnSurfaceVariant
                                     )
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = FetchbirdTokens.Secondary, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Verify SHA-256 checksum", style = FetchbirdType.LabelMd, color = FetchbirdTokens.OnSurface)
-                                    }
-                                    Switch(
-                                        checked = verifyChecksum,
-                                        onCheckedChange = { verifyChecksum = it },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = FetchbirdTokens.OnPrimary,
-                                            checkedTrackColor = FetchbirdTokens.Primary
-                                        )
-                                    )
-                                }
-
-                                if (verifyChecksum) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(FetchbirdTokens.SurfaceContainerLow)
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            if (checksumInput.isEmpty()) {
-                                                Text("Optional 64-char SHA-256 hash", style = FetchbirdType.BodySm, color = FetchbirdTokens.Outline)
-                                            }
-                                            BasicTextField(
-                                                value = checksumInput,
-                                                onValueChange = { checksumInput = it },
-                                                singleLine = true,
-                                                textStyle = FetchbirdType.BodySm.copy(color = FetchbirdTokens.OnSurface),
-                                                cursorBrush = SolidColor(FetchbirdTokens.Primary),
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                        Icon(Icons.Outlined.Tag, contentDescription = null, tint = FetchbirdTokens.Outline, modifier = Modifier.size(14.dp))
-                                    }
-                                }
-
-                                if (!isMediaSheet || showAdvanced) {
-                                    Column {
+                                AnimatedVisibility(visible = showAdvanced) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("Parallel Connections", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
-                                            Text("${workerSlider.toInt()} threads", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Primary)
-                                        }
-                                        Slider(
-                                            value = workerSlider,
-                                            onValueChange = { workerSlider = it },
-                                            valueRange = 1f..32f,
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = FetchbirdTokens.Primary,
-                                                activeTrackColor = FetchbirdTokens.Primary
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                Icon(Icons.Outlined.Wifi, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text("Wi-Fi only", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface)
+                                            }
+                                            Switch(
+                                                checked = wifiOnly,
+                                                onCheckedChange = { wifiOnly = it },
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = FetchbirdTokens.OnPrimary,
+                                                    checkedTrackColor = FetchbirdTokens.Primary
+                                                )
                                             )
-                                        )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text("Verify SHA-256 checksum", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface)
+                                            }
+                                            Switch(
+                                                checked = verifyChecksum,
+                                                onCheckedChange = { verifyChecksum = it },
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = FetchbirdTokens.OnPrimary,
+                                                    checkedTrackColor = FetchbirdTokens.Primary
+                                                )
+                                            )
+                                        }
+
+                                        if (verifyChecksum) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 44.dp)
+                                                    .clip(FetchBirdShapes.Chip)
+                                                    .background(FetchbirdTokens.Surface)
+                                                    .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    if (checksumInput.isEmpty()) {
+                                                        Text("Optional 64-character SHA-256 hash", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
+                                                    }
+                                                    BasicTextField(
+                                                        value = checksumInput,
+                                                        onValueChange = { checksumInput = it },
+                                                        singleLine = true,
+                                                        textStyle = FetchbirdType.MonoLog.copy(color = FetchbirdTokens.OnSurface),
+                                                        cursorBrush = SolidColor(FetchbirdTokens.Primary),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                                Icon(Icons.Outlined.Tag, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+
+                                        if (!isMediaSheet) {
+                                            Column {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text("Parallel connections", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                                    Text("${workerSlider.toInt()}", style = FetchbirdType.MonoMetricSm, color = FetchbirdTokens.Primary)
+                                                }
+                                                Slider(
+                                                    value = workerSlider,
+                                                    onValueChange = { workerSlider = it },
+                                                    valueRange = 1f..32f,
+                                                    colors = SliderDefaults.colors(
+                                                        thumbColor = FetchbirdTokens.Primary,
+                                                        activeTrackColor = FetchbirdTokens.Primary
+                                                    )
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
+                    HorizontalDivider(color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.6f))
+
                     // Bottom Action Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(FetchbirdTokens.SurfaceContainerLow)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .background(FetchbirdTokens.Surface)
+                            .padding(horizontal = FetchBirdSpacing.Lg, vertical = FetchBirdSpacing.Md),
+                        horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                     ) {
-                        OutlinedButton(
-                            enabled = !isSubmitting,
+                        SecondaryButton(
+                            text = "Queue",
                             onClick = { submitTask(startImmediately = false) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(46.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Queue", style = FetchbirdType.LabelLg)
-                        }
-
-                        Button(
                             enabled = !isSubmitting,
+                            icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PrimaryButton(
+                            text = "Download",
                             onClick = { submitTask(startImmediately = true) },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = FetchbirdTokens.TealBase,
-                                contentColor = FetchbirdTokens.OnPrimary
-                            ),
-                            modifier = Modifier.weight(1.5f).height(46.dp)
-                        ) {
-                            Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download", style = FetchbirdType.LabelLg)
-                        }
+                            enabled = !isSubmitting,
+                            icon = Icons.Outlined.Download,
+                            modifier = Modifier.weight(1.4f)
+                        )
                     }
                 }
             }

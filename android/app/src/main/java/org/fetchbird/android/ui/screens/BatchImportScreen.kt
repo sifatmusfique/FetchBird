@@ -5,7 +5,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,29 +18,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.Backspace
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.Wifi
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -46,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,12 +54,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FetchbirdStackTopBar
-import org.fetchbird.android.ui.components.StatusBadge
+import org.fetchbird.android.ui.components.PrimaryButton
+import org.fetchbird.android.ui.components.SecondaryButton
+import org.fetchbird.android.ui.components.SectionHeader
+import org.fetchbird.android.ui.components.SettingsDivider
+import org.fetchbird.android.ui.components.SettingsGroup
+import org.fetchbird.android.ui.components.SettingsRow
+import org.fetchbird.android.ui.components.SettingsToggleRow
+import org.fetchbird.android.ui.components.StatusIndicator
+import org.fetchbird.android.ui.theme.FetchBirdDimensions
+import org.fetchbird.android.ui.theme.FetchBirdShapes
+import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
 
@@ -104,24 +114,32 @@ fun BatchImportScreen(
     val activeSelection = uniqueUrls.filterIndexed { index, _ -> isUrlSelected(index) }
 
     Scaffold(
-        containerColor = FetchbirdTokens.Surface,
+        containerColor = FetchbirdTokens.Background,
         topBar = {
             FetchbirdStackTopBar(
-                title = "Batch URL Import",
+                title = "Batch import",
                 onBack = onBack,
                 trailing = {
-                    Row {
-                        IconButton(onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
-                            if (!text.isNullOrBlank()) {
-                                rawText = if (rawText.isBlank()) text else "$rawText\n$text"
-                            }
-                        }) {
-                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste", tint = FetchbirdTokens.OnSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
+                                if (!text.isNullOrBlank()) {
+                                    rawText = if (rawText.isBlank()) text else "$rawText\n$text"
+                                }
+                            },
+                            modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                        ) {
+                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste links", tint = FetchbirdTokens.OnSurfaceVariant)
                         }
-                        IconButton(onClick = { rawText = "" }) {
-                            Icon(Icons.Outlined.Backspace, contentDescription = "Clear", tint = FetchbirdTokens.Error)
+                        if (rawText.isNotEmpty()) {
+                            IconButton(
+                                onClick = { rawText = "" },
+                                modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = "Clear links", tint = FetchbirdTokens.Error)
+                            }
                         }
                     }
                 }
@@ -129,293 +147,262 @@ fun BatchImportScreen(
         }
     ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(
+                horizontal = FetchBirdSpacing.ScreenHorizontal,
+                vertical = FetchBirdSpacing.Md
+            ),
+            verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
         ) {
-            // Source Pill Tabs
-            item {
+            // Quick Source Actions
+            item(key = "batch_sources", contentType = "chips") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        color = FetchbirdTokens.PrimaryContainer,
+                        shape = FetchBirdShapes.Chip,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(FetchbirdTokens.PrimaryContainer)
+                            .heightIn(min = 40.dp)
+                            .clip(FetchBirdShapes.Chip)
                             .clickable {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
                                 if (!text.isNullOrBlank()) rawText = text
                             }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, tint = FetchbirdTokens.OnPrimaryContainer, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Paste Clipboard", style = FetchbirdType.LabelMd, color = FetchbirdTokens.OnPrimaryContainer)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Icon(Icons.Outlined.ContentPaste, contentDescription = null, tint = FetchbirdTokens.OnPrimaryContainer, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Paste from clipboard", style = FetchbirdType.NavLabel, color = FetchbirdTokens.OnPrimaryContainer)
+                        }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        color = FetchbirdTokens.Surface,
+                        shape = FetchBirdShapes.Chip,
+                        border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(FetchbirdTokens.SurfaceContainerHigh)
+                            .heightIn(min = 40.dp)
+                            .clip(FetchBirdShapes.Chip)
                             .clickable { filePicker.launch(arrayOf("text/plain", "*/*")) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Outlined.FileOpen, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Import .TXT/.M3U", style = FetchbirdType.LabelMd, color = FetchbirdTokens.OnSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Icon(Icons.Outlined.FileOpen, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Import file (.txt / .m3u)", style = FetchbirdType.NavLabel, color = FetchbirdTokens.OnSurface)
+                        }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        color = FetchbirdTokens.Surface,
+                        shape = FetchBirdShapes.Chip,
+                        border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(FetchbirdTokens.SurfaceContainerHigh)
+                            .heightIn(min = 40.dp)
+                            .clip(FetchBirdShapes.Chip)
                             .clickable {
                                 rawText = "https://proof.ovh.net/files/1Mb.dat\nhttps://proof.ovh.net/files/10Mb.dat"
                             }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, tint = FetchbirdTokens.Secondary, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sample", style = FetchbirdType.LabelMd, color = FetchbirdTokens.Secondary)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sample", style = FetchbirdType.NavLabel, color = FetchbirdTokens.OnSurface)
+                        }
                     }
                 }
             }
 
-            // Terminal RAW STREAM BUFFER
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
-                    Column {
+            // Link List Text Input
+            item(key = "batch_editor", contentType = "editor") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(FetchbirdTokens.SurfaceContainerHigh)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            ) {
-                                Icon(Icons.Outlined.Terminal, contentDescription = null, tint = FetchbirdTokens.SkyAccent, modifier = Modifier.size(16.dp))
-                                Text("RAW STREAM BUFFER (RFC-3986)", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("${uniqueUrls.size} VALID", style = FetchbirdType.LabelSm, color = FetchbirdTokens.StatusSuccess, maxLines = 1)
+                            Text("Links", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface)
+                            StatusIndicator(
+                                text = "${uniqueUrls.size} valid",
+                                textColor = if (uniqueUrls.isNotEmpty()) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant,
+                                containerColor = if (uniqueUrls.isNotEmpty()) FetchbirdTokens.StatusSuccess.copy(alpha = 0.14f) else FetchbirdTokens.SurfaceContainer
+                            )
                         }
 
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(FetchbirdTokens.SurfaceContainerLowest)
-                                .padding(12.dp)
+                                .clip(FetchBirdShapes.Input)
+                                .background(FetchbirdTokens.SurfaceContainer)
+                                .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Input)
+                                .padding(FetchBirdSpacing.Md)
                         ) {
                             if (rawText.isEmpty()) {
                                 Text(
-                                    "Paste one HTTP/HTTPS URL per line...",
-                                    style = FetchbirdType.BodySm,
-                                    color = FetchbirdTokens.Outline
+                                    "Paste one HTTP or HTTPS link per line",
+                                    style = FetchbirdType.Body,
+                                    color = FetchbirdTokens.OnSurfaceVariant
                                 )
                             }
                             BasicTextField(
                                 value = rawText,
                                 onValueChange = { rawText = it },
-                                textStyle = FetchbirdType.BodySm.copy(color = FetchbirdTokens.OnSurface),
+                                textStyle = FetchbirdType.MonoLog.copy(color = FetchbirdTokens.OnSurface),
                                 cursorBrush = SolidColor(FetchbirdTokens.Primary),
                                 minLines = 4,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(FetchbirdTokens.SurfaceContainer)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        if (dupeCount > 0) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(FetchbirdTokens.SurfaceContainerHigh)
-                                    .clickable { rawText = uniqueUrls.joinToString("\n") }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(13.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("De-duplicate ($dupeCount dupes)", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("${uniqueUrls.size} valid links", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Secondary, maxLines = 1)
-                        }
-                    }
-                }
-            }
-
-            // Pre-flight Validation + SAF Picker
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainer, shape = RoundedCornerShape(12.dp)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            ) {
-                                Icon(Icons.Outlined.Verified, contentDescription = null, tint = FetchbirdTokens.TealBase, modifier = Modifier.size(18.dp))
-                                Text("Pre-flight Validation Pass", style = FetchbirdType.LabelLg, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            StatusBadge("Verified ${uniqueUrls.size}", FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer.copy(alpha = 0.4f))
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FetchbirdTokens.SurfaceContainerLowest)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = FetchbirdTokens.Tertiary, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text("SAF DESTINATION", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Outline)
-                                    Text(settingsState.defaultSafDisplayPath, style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$dupeCount duplicate link(s) hidden", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                TextButton(onClick = { rawText = uniqueUrls.joinToString("\n") }) {
+                                    Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp), tint = FetchbirdTokens.Primary)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Clean text", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                                 }
                             }
-                            Text(
-                                text = "CHANGE",
-                                style = FetchbirdType.LabelSm,
-                                color = FetchbirdTokens.Primary,
-                                modifier = Modifier.clickable { onPickSafDirectory() }.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
                         }
                     }
                 }
             }
 
-            // Parsed Items List
+            // Save Location Row
+            item(key = "batch_saf", contentType = "saf") {
+                SettingsGroup {
+                    SettingsRow(
+                        title = "Save folder",
+                        subtitle = settingsState.defaultSafDisplayPath,
+                        valueText = "Change",
+                        icon = Icons.Outlined.FolderOpen,
+                        onClick = onPickSafDirectory
+                    )
+                }
+            }
+
+            if (uniqueUrls.isNotEmpty()) {
+                item(key = "batch_items_hdr", contentType = "header") {
+                    SectionHeader(title = "Selected links (${activeSelection.size} of ${uniqueUrls.size})")
+                }
+            }
+
             itemsIndexed(uniqueUrls) { index, url ->
                 val checked = isUrlSelected(index)
-                Surface(
-                    color = FetchbirdTokens.SurfaceContainer,
-                    shape = RoundedCornerShape(10.dp)
+                FetchBirdCard(
+                    contentPadding = PaddingValues(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm),
+                    modifier = Modifier.clickable {
+                        val next = if (selectedIndices.isEmpty()) uniqueUrls.indices.toMutableSet() else selectedIndices.toMutableSet()
+                        if (checked) next.remove(index) else next.add(index)
+                        selectedIndices = next
+                    }
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val next = if (selectedIndices.isEmpty()) uniqueUrls.indices.toMutableSet() else selectedIndices.toMutableSet()
-                                if (checked) next.remove(index) else next.add(index)
-                                selectedIndices = next
-                            }
-                            .padding(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
                             checked = checked,
                             onCheckedChange = null,
-                            colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.TealBase)
+                            colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.Primary)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(FormatUtils.extractFilenameFromUrl(url), style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(FormatUtils.extractHost(url), style = FetchbirdType.BodySm, color = FetchbirdTokens.Outline, maxLines = 1)
+                        Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+                        Column(modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)) {
+                            Text(FormatUtils.extractFilenameFromUrl(url), style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(FormatUtils.extractHost(url), style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        StatusBadge(
-                            if (url.startsWith("https://", true)) "TLS" else "HTTP",
-                            FetchbirdTokens.Primary,
-                            FetchbirdTokens.SurfaceContainerLow
+                        StatusIndicator(
+                            text = if (url.startsWith("https://", true)) "HTTPS" else "HTTP",
+                            textColor = FetchbirdTokens.Primary,
+                            containerColor = FetchbirdTokens.PrimaryContainer
                         )
                     }
                 }
             }
 
-            // Queue Dispatch Policy + Submit
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Queue Dispatch Policy", style = FetchbirdType.LabelLg, color = FetchbirdTokens.OnSurface)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FetchbirdTokens.SurfaceContainerLowest)
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            // Queue Options & Actions
+            item(key = "batch_options", contentType = "options") {
+                SettingsGroup(title = "Queue behavior") {
+                    Column(
+                        modifier = Modifier.padding(FetchBirdSpacing.Lg),
+                        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                    ) {
+                        Surface(
+                            color = FetchbirdTokens.SurfaceContainer,
+                            shape = FetchBirdShapes.Input,
+                            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
                         ) {
-                            listOf("Add Paused", "Sequential", "Concurrent").forEachIndexed { idx, label ->
-                                val active = dispatchMode == idx
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (active) FetchbirdTokens.TealBase else FetchbirdTokens.SurfaceContainerLowest)
-                                        .clickable { dispatchMode = idx }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = FetchbirdType.LabelSm,
-                                        color = if (active) FetchbirdTokens.OnPrimary else FetchbirdTokens.OnSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(FetchBirdSpacing.Xs),
+                                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                            ) {
+                                listOf("Paused", "One by one", "Parallel").forEachIndexed { idx, label ->
+                                    val active = dispatchMode == idx
+                                    Surface(
+                                        color = if (active) FetchbirdTokens.Surface else FetchbirdTokens.SurfaceContainer,
+                                        shape = FetchBirdShapes.Chip,
+                                        border = if (active) BorderStroke(1.dp, FetchbirdTokens.OutlineVariant) else null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 40.dp)
+                                            .clip(FetchBirdShapes.Chip)
+                                            .clickable(role = Role.Tab) { dispatchMode = idx }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = label,
+                                                style = FetchbirdType.Supporting,
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (active) FetchbirdTokens.OnSurface else FetchbirdTokens.OnSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { wifiOnly = !wifiOnly },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            ) {
-                                Icon(Icons.Outlined.Wifi, contentDescription = null, tint = FetchbirdTokens.Secondary, modifier = Modifier.size(18.dp))
-                                Text("Wi-Fi Only Dispatch", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Checkbox(checked = wifiOnly, onCheckedChange = { wifiOnly = it }, colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.TealBase))
-                        }
+                    SettingsDivider()
 
-                        Button(
-                            enabled = activeSelection.isNotEmpty(),
-                            onClick = { onImportUrls(activeSelection, wifiOnly, dispatchMode != 0) },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.TealBase, contentColor = FetchbirdTokens.OnPrimary),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Queue ${activeSelection.size} Downloads", style = FetchbirdType.HeadlineSm)
-                        }
-                        Button(
+                    SettingsToggleRow(
+                        title = "Require Wi-Fi only",
+                        subtitle = "Hold batch downloads when on mobile data",
+                        icon = Icons.Outlined.Wifi,
+                        checked = wifiOnly,
+                        onCheckedChange = { wifiOnly = it }
+                    )
+                }
+            }
+
+            item(key = "batch_ctas", contentType = "cta") {
+                Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                    PrimaryButton(
+                        text = if (dispatchMode == 0) "Add ${activeSelection.size} to queue (paused)" else "Start ${activeSelection.size} downloads",
+                        enabled = activeSelection.isNotEmpty(),
+                        icon = Icons.Outlined.CloudDownload,
+                        onClick = { onImportUrls(activeSelection, wifiOnly, dispatchMode != 0) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (dispatchMode == 0) {
+                        SecondaryButton(
+                            text = "Start all immediately",
                             enabled = activeSelection.isNotEmpty(),
                             onClick = { onImportUrls(activeSelection, wifiOnly, true) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.SurfaceContainerHigh, contentColor = FetchbirdTokens.Secondary),
-                            modifier = Modifier.fillMaxWidth().height(44.dp)
-                        ) {
-                            Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("START ALL IMMEDIATELY", style = FetchbirdType.LabelMd)
-                        }
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

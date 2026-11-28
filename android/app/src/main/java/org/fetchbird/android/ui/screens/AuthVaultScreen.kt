@@ -1,6 +1,8 @@
 package org.fetchbird.android.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,13 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cookie
@@ -31,14 +31,12 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,14 +48,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.fetchbird.android.core.security.ScopedCookie
+import org.fetchbird.android.ui.components.ConfirmationDialog
+import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FetchbirdStackTopBar
-import org.fetchbird.android.ui.components.StatusBadge
+import org.fetchbird.android.ui.components.PrimaryButton
+import org.fetchbird.android.ui.components.SecondaryButton
+import org.fetchbird.android.ui.components.SettingsDivider
+import org.fetchbird.android.ui.components.SettingsGroup
+import org.fetchbird.android.ui.components.SettingsRow
+import org.fetchbird.android.ui.components.SettingsToggleRow
+import org.fetchbird.android.ui.components.StatusIndicator
+import org.fetchbird.android.ui.theme.FetchBirdDimensions
+import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdShapes
+import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
 
@@ -83,95 +95,91 @@ fun AuthVaultScreen(
     var cookieValue by remember { mutableStateOf("") }
     var rememberInKeystore by remember { mutableStateOf(false) }
     var shareSnifferCookies by remember { mutableStateOf(false) }
+    var showPurgeConfirm by remember { mutableStateOf(false) }
 
     val domainCookies = cookies.filter { it.domain.contains(host, ignoreCase = true) || cookies.isEmpty() }
 
+    if (showPurgeConfirm) {
+        ConfirmationDialog(
+            title = "Clear saved site data?",
+            message = "Remove saved credentials and cookies for $host?",
+            confirmLabel = "Clear data",
+            isDestructive = true,
+            onConfirm = {
+                onPurgeDomain(host)
+                showPurgeConfirm = false
+            },
+            onDismiss = { showPurgeConfirm = false }
+        )
+    }
+
     Scaffold(
-        containerColor = FetchbirdTokens.Surface,
+        containerColor = FetchbirdTokens.Background,
         topBar = {
-            FetchbirdStackTopBar(title = "Auth & Cookie Vault", onBack = onBack)
+            FetchbirdStackTopBar(title = "Saved logins & cookies", onBack = onBack)
         }
     ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(
+                horizontal = FetchBirdSpacing.ScreenHorizontal,
+                vertical = FetchBirdSpacing.Md
+            ),
+            verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
         ) {
-            // Context Banner
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainer, shape = RoundedCornerShape(14.dp)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Host & TLS Context
+            item(key = "vault_ctx", contentType = "ctx") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                StatusBadge("HTTP 401 UNAUTHORIZED", FetchbirdTokens.StatusWarning, FetchbirdTokens.StatusWarning.copy(alpha = 0.15f))
+                            Column(modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)) {
+                                Text("Site host", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                Text(host, style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            Surface(
+                                color = if (isTls) FetchbirdTokens.StatusSuccess.copy(alpha = 0.14f) else FetchbirdTokens.ErrorContainer,
+                                shape = FetchBirdShapes.Badge,
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isTls) FetchbirdTokens.StatusSuccess.copy(alpha = 0.15f)
-                                        else FetchbirdTokens.StatusError.copy(alpha = 0.15f)
-                                    )
+                                    .clip(FetchBirdShapes.Badge)
                                     .clickable { isTls = !isTls }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = if (isTls) FetchbirdTokens.StatusSuccess else FetchbirdTokens.StatusError, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isTls) "HTTPS • TLS 1.3" else "HTTP • PLAINTEXT",
-                                    style = FetchbirdType.LabelMd,
-                                    color = if (isTls) FetchbirdTokens.StatusSuccess else FetchbirdTokens.StatusError,
-                                    maxLines = 1
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = FetchBirdSpacing.Sm, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = if (isTls) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnErrorContainer,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isTls) "HTTPS" else "HTTP",
+                                        style = FetchbirdType.Supporting,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isTls) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnErrorContainer
+                                    )
+                                }
                             }
-                        }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("TARGET HOST", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
-                            Text(
-                                text = host,
-                                style = FetchbirdType.BodyMd,
-                                color = FetchbirdTokens.OnSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(1f).padding(start = 12.dp)
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("SCHEME", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
-                            Text(
-                                text = "Bearer / Basic Auth",
-                                style = FetchbirdType.BodySm,
-                                color = FetchbirdTokens.SkyAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(1f).padding(start = 12.dp)
-                            )
                         }
 
                         if (!isTls) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(FetchbirdTokens.ErrorContainer.copy(alpha = 0.75f))
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(Icons.Outlined.GppMaybe, contentDescription = null, tint = FetchbirdTokens.Error, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text("Plaintext HTTP Detected", style = FetchbirdType.LabelLg, color = FetchbirdTokens.Error)
+                            Surface(color = FetchbirdTokens.ErrorContainer, shape = FetchBirdShapes.Chip) {
+                                Row(
+                                    modifier = Modifier.padding(FetchBirdSpacing.Md),
+                                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                                ) {
+                                    Icon(Icons.Outlined.GppMaybe, contentDescription = null, tint = FetchbirdTokens.OnErrorContainer, modifier = Modifier.size(18.dp))
                                     Text(
-                                        "Credentials will not be transmitted over unencrypted connections without explicit override.",
-                                        style = FetchbirdType.BodySm,
+                                        text = "Unencrypted HTTP connection. Enable HTTPS to transmit credentials safely.",
+                                        style = FetchbirdType.Supporting,
                                         color = FetchbirdTokens.OnErrorContainer
                                     )
                                 }
@@ -181,169 +189,159 @@ fun AuthVaultScreen(
                 }
             }
 
-            // Credentials Section
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainer, shape = RoundedCornerShape(14.dp)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Credentials", style = FetchbirdType.HeadlineSm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                            Text("EPHEMERAL SESSION", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1)
-                        }
+            // Credentials Card
+            item(key = "vault_creds", contentType = "creds") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)) {
+                        Text("Credentials", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface)
 
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("Basic", "Bearer", "Cookie").forEachIndexed { idx, label ->
-                                val selected = activeTab == idx
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) FetchbirdTokens.TealBase else FetchbirdTokens.SurfaceContainerHigh)
-                                        .clickable { activeTab = idx }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = FetchbirdType.LabelMd,
-                                        color = if (selected) FetchbirdTokens.OnPrimary else FetchbirdTokens.OnSurfaceVariant
-                                    )
+                        Surface(
+                            color = FetchbirdTokens.SurfaceContainer,
+                            shape = FetchBirdShapes.Input,
+                            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(FetchBirdSpacing.Xs),
+                                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                            ) {
+                                listOf("Basic", "Bearer", "Cookie").forEachIndexed { idx, label ->
+                                    val selected = activeTab == idx
+                                    Surface(
+                                        color = if (selected) FetchbirdTokens.Surface else FetchbirdTokens.SurfaceContainer,
+                                        shape = FetchBirdShapes.Chip,
+                                        border = if (selected) BorderStroke(1.dp, FetchbirdTokens.OutlineVariant) else null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 40.dp)
+                                            .clip(FetchBirdShapes.Chip)
+                                            .clickable(role = Role.Tab) { activeTab = idx }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = label,
+                                                style = FetchbirdType.NavLabel,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) FetchbirdTokens.OnSurface else FetchbirdTokens.OnSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
                         when (activeTab) {
                             0 -> {
-                                VaultInputField("TARGET HOST", host, { host = it }, Icons.Outlined.Shield)
-                                VaultInputField("USERNAME", username, { username = it }, Icons.Outlined.Person)
-                                VaultSecretField("PASSWORD / SECRET", password, { password = it }, passwordVisible, { passwordVisible = !passwordVisible })
+                                VaultInputField("Host", host, { host = it }, Icons.Outlined.Shield)
+                                VaultInputField("Username", username, { username = it }, Icons.Outlined.Person)
+                                VaultSecretField("Password", password, { password = it }, passwordVisible) { passwordVisible = !passwordVisible }
                             }
                             1 -> {
-                                VaultInputField("TARGET HOST", host, { host = it }, Icons.Outlined.Shield)
-                                VaultSecretField("BEARER TOKEN", bearerToken, { bearerToken = it }, passwordVisible, { passwordVisible = !passwordVisible })
+                                VaultInputField("Host", host, { host = it }, Icons.Outlined.Shield)
+                                VaultSecretField("Bearer token", bearerToken, { bearerToken = it }, passwordVisible) { passwordVisible = !passwordVisible }
                             }
                             else -> {
-                                VaultInputField("COOKIE NAME", cookieName, { cookieName = it }, Icons.Outlined.Cookie)
-                                VaultInputField("COOKIE VALUE", cookieValue, { cookieValue = it }, Icons.Outlined.Lock)
-                                Button(
+                                VaultInputField("Cookie name", cookieName, { cookieName = it }, Icons.Outlined.Cookie)
+                                VaultInputField("Cookie value", cookieValue, { cookieValue = it }, Icons.Outlined.Lock)
+                                SecondaryButton(
+                                    text = "Add scoped cookie",
                                     enabled = cookieName.isNotBlank(),
                                     onClick = {
                                         onAddCookie(ScopedCookie(cookieName.trim(), cookieValue.trim(), host, "/", isSecure = isTls, isHttpOnly = true))
                                         cookieName = ""
                                         cookieValue = ""
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.PrimaryContainer, contentColor = FetchbirdTokens.OnPrimaryContainer),
-                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Add Scoped Cookie", style = FetchbirdType.LabelMd)
-                                }
+                                )
                             }
-                        }
-
-                        // Keystore Toggle (OFF by default)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FetchbirdTokens.SurfaceContainerLow)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Remember in Android Keystore", style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface)
-                                Text("Encrypted at rest via AES-256-GCM. Ephemeral by default.", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
-                            }
-                            Switch(
-                                checked = rememberInKeystore,
-                                onCheckedChange = { rememberInKeystore = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = FetchbirdTokens.OnPrimary, checkedTrackColor = FetchbirdTokens.TealBase)
-                            )
-                        }
-
-                        // Strip Cross-Origin Locked Row
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FetchbirdTokens.SurfaceContainerLow)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text("Strip on cross-origin redirect", style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface)
-                                Text("Active • Prevents credential leakage", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
-                            }
-                            StatusBadge("LOCKED ON", FetchbirdTokens.OnPrimaryContainer, FetchbirdTokens.PrimaryContainer.copy(alpha = 0.4f))
                         }
                     }
                 }
             }
 
+            // Storage & Security Settings
+            item(key = "vault_security", contentType = "settings") {
+                SettingsGroup(title = "Credential protection") {
+                    SettingsToggleRow(
+                        title = "Remember in Android Keystore",
+                        subtitle = "Encrypt saved credentials on device using AES-256-GCM",
+                        checked = rememberInKeystore,
+                        onCheckedChange = { rememberInKeystore = it }
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        title = "Strip on cross-origin redirect",
+                        subtitle = "Automatically prevents leaking credentials to other domains",
+                        valueText = "Always on",
+                        showChevron = false
+                    )
+                }
+            }
+
             // Scoped Cookie Vault
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainer, shape = RoundedCornerShape(14.dp)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Icon(Icons.Outlined.EnhancedEncryption, contentDescription = null, tint = FetchbirdTokens.SkyAccent)
-                                Text("Scoped Cookie Vault", style = FetchbirdType.HeadlineSm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("${cookies.size} ISOLATED", style = FetchbirdType.LabelSm, color = FetchbirdTokens.SkyAccent, maxLines = 1)
+            item(key = "vault_cookies", contentType = "cookies") {
+                SettingsGroup(title = "Scoped cookies (${cookies.size})") {
+                    Column(
+                        modifier = Modifier.padding(FetchBirdSpacing.Lg),
+                        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                            Icon(Icons.Outlined.EnhancedEncryption, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(FetchBirdIconSizes.Md))
+                            Text(
+                                text = if (domainCookies.isEmpty()) "No scoped cookies saved for $host" else "${domainCookies.size} cookies scoped to $host",
+                                style = FetchbirdType.Supporting,
+                                color = FetchbirdTokens.OnSurfaceVariant
+                            )
                         }
-
-                        if (domainCookies.isEmpty()) {
-                            Text("No scoped cookies stored for $host.", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
-                        } else {
-                            domainCookies.forEach { cookie ->
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerLow).padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(cookie.name, style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                                        StatusBadge("Isolated: ${cookie.domain}", FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer.copy(alpha = 0.3f))
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (cookie.isHttpOnly) StatusBadge("HttpOnly", FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainerHigh)
-                                        if (cookie.isSecure) StatusBadge("Secure", FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainerHigh)
-                                    }
-                                }
+                        domainCookies.forEach { cookie ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(FetchBirdShapes.Chip)
+                                    .background(FetchbirdTokens.SurfaceContainer)
+                                    .padding(FetchBirdSpacing.Md),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(cookie.name, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                StatusIndicator(cookie.domain, FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer)
                             }
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerLow).padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    }
+                    SettingsDivider()
+                    SettingsToggleRow(
+                        title = "Use browser session cookies",
+                        subtitle = "Share cookies captured by the built-in web browser",
+                        checked = shareSnifferCookies,
+                        onCheckedChange = { shareSnifferCookies = it }
+                    )
+                    SettingsDivider()
+                    Box(modifier = Modifier.padding(FetchBirdSpacing.Lg)) {
+                        OutlinedButton(
+                            onClick = { showPurgeConfirm = true },
+                            shape = FetchBirdShapes.Button,
+                            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = FetchbirdTokens.Error),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = FetchBirdDimensions.ButtonHeight)
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text("Share session cookies from Browser Sniffer", style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface)
-                                Text("Requires explicit consent per domain", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
-                            }
-                            Switch(checked = shareSnifferCookies, onCheckedChange = { shareSnifferCookies = it })
-                        }
-
-                        Button(
-                            onClick = { onPurgeDomain(host) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.ErrorContainer.copy(alpha = 0.45f), contentColor = FetchbirdTokens.Error),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Icon(Icons.Outlined.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.DeleteForever, contentDescription = null, modifier = Modifier.size(FetchBirdIconSizes.Sm))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Revoke & Purge Domain Secrets", style = FetchbirdType.LabelLg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Clear site credentials", style = FetchbirdType.ButtonLabel)
                         }
                     }
                 }
             }
 
             // Footer Actions
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+            item(key = "vault_ctas", contentType = "cta") {
+                Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                    PrimaryButton(
+                        text = if (downloadId != "none") "Save & resume download" else "Save credentials",
                         enabled = isTls,
+                        icon = Icons.Outlined.PlayArrow,
                         onClick = {
                             if (rememberInKeystore) {
                                 val secret = if (activeTab == 1) bearerToken else "$username:$password"
@@ -352,22 +350,13 @@ fun AuthVaultScreen(
                             if (downloadId != "none") onResumeTransfer(downloadId)
                             onBack()
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.TealBase, contentColor = FetchbirdTokens.OnPrimary),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
-                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Authenticate & Resume Stream", style = FetchbirdType.LabelLg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Button(
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    SecondaryButton(
+                        text = "Cancel",
                         onClick = onBack,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.SurfaceContainerHigh, contentColor = FetchbirdTokens.OnSurfaceVariant),
-                        modifier = Modifier.fillMaxWidth().height(46.dp)
-                    ) {
-                        Text("Cancel", style = FetchbirdType.LabelLg)
-                    }
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -379,25 +368,27 @@ private fun VaultInputField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
-    icon: androidx.compose.ui.graphics.vector.ImageVector
+    icon: ImageVector
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
+        Text(label, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(FetchbirdTokens.SurfaceContainerLowest)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .heightIn(min = FetchBirdDimensions.MinTouchTarget)
+                .clip(FetchBirdShapes.Input)
+                .background(FetchbirdTokens.SurfaceContainer)
+                .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Input)
+                .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = FetchbirdType.BodyMd.copy(color = FetchbirdTokens.OnSurface),
+                textStyle = FetchbirdType.Body.copy(color = FetchbirdTokens.OnSurface),
                 cursorBrush = SolidColor(FetchbirdTokens.Primary),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -414,30 +405,35 @@ private fun VaultSecretField(
     onToggleVisible: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
+        Text(label, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(FetchbirdTokens.SurfaceContainerLowest)
-                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .heightIn(min = FetchBirdDimensions.MinTouchTarget)
+                .clip(FetchBirdShapes.Input)
+                .background(FetchbirdTokens.SurfaceContainer)
+                .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Input)
+                .padding(start = FetchBirdSpacing.Md, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Outlined.Key, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                textStyle = FetchbirdType.BodyMd.copy(color = FetchbirdTokens.OnSurface),
+                textStyle = FetchbirdType.Body.copy(color = FetchbirdTokens.OnSurface),
                 cursorBrush = SolidColor(FetchbirdTokens.Primary),
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onToggleVisible) {
+            IconButton(
+                onClick = onToggleVisible,
+                modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+            ) {
                 Icon(
                     imageVector = if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    contentDescription = "Toggle visibility",
+                    contentDescription = if (visible) "Hide secret" else "Show secret",
                     tint = FetchbirdTokens.OnSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )

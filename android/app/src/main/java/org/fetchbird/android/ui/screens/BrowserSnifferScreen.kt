@@ -7,9 +7,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,28 +27,23 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -64,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,9 +68,20 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.SniffedMediaItem
 import org.fetchbird.android.domain.util.FormatUtils
-import org.fetchbird.android.ui.components.CompactIconAction
-import org.fetchbird.android.ui.components.FetchbirdToggleRow
-import org.fetchbird.android.ui.components.StatusBadge
+import org.fetchbird.android.ui.components.EmptyState
+import org.fetchbird.android.ui.components.FetchBirdCard
+import org.fetchbird.android.ui.components.FilterChipGroup
+import org.fetchbird.android.ui.components.FilterChipItem
+import org.fetchbird.android.ui.components.PrimaryButton
+import org.fetchbird.android.ui.components.SectionHeader
+import org.fetchbird.android.ui.components.SettingsDivider
+import org.fetchbird.android.ui.components.SettingsGroup
+import org.fetchbird.android.ui.components.SettingsToggleRow
+import org.fetchbird.android.ui.components.StatusIndicator
+import org.fetchbird.android.ui.theme.FetchBirdDimensions
+import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdShapes
+import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
 import java.util.UUID
@@ -132,7 +138,7 @@ fun BrowserSnifferScreen(
                 else -> "application/octet-stream"
             },
             category = cat,
-            qualityLabel = if (isPlaylist) "Adaptive Manifest" else "Direct HTTP"
+            qualityLabel = if (isPlaylist) "Adaptive stream" else "Direct link"
         )
     }
 
@@ -140,36 +146,51 @@ fun BrowserSnifferScreen(
         selectedCategory == "ALL" || it.category == selectedCategory
     }
 
+    val categoryChips = remember(sniffedItems) {
+        listOf(
+            FilterChipItem("ALL", "All", sniffedItems.size),
+            FilterChipItem("HLS/M3U8", "Streams", sniffedItems.count { it.category == "HLS/M3U8" }),
+            FilterChipItem("RAW MP4", "Videos", sniffedItems.count { it.category == "RAW MP4" }),
+            FilterChipItem("AUDIO/VTT", "Audio", sniffedItems.count { it.category == "AUDIO/VTT" }),
+            FilterChipItem("ARCHIVE", "Files", sniffedItems.count { it.category == "ARCHIVE" })
+        )
+    }
+
     Scaffold(
-        containerColor = FetchbirdTokens.Surface,
+        containerColor = FetchbirdTokens.Background,
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(FetchbirdTokens.Surface)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FetchbirdTokens.Surface)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .height(60.dp)
-                        .padding(horizontal = 8.dp),
+                        .heightIn(min = 60.dp)
+                        .padding(horizontal = FetchBirdSpacing.Sm, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = FetchbirdTokens.OnSurfaceVariant)
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = FetchbirdTokens.OnSurface)
                     }
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(CircleShape)
-                            .background(FetchbirdTokens.SurfaceContainerHigh)
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                            .heightIn(min = 44.dp)
+                            .clip(FetchBirdShapes.Input)
+                            .background(FetchbirdTokens.SurfaceContainer)
+                            .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f), FetchBirdShapes.Input)
+                            .padding(start = FetchBirdSpacing.Md, end = FetchBirdSpacing.Xs),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = FetchbirdTokens.TealBase, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("SNIFFER", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Primary, maxLines = 1)
+                        Icon(Icons.Outlined.Lock, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Icon(Icons.Outlined.Lock, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(13.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
                         BasicTextField(
                             value = addressUrl,
                             onValueChange = { addressUrl = it },
@@ -188,15 +209,12 @@ fun BrowserSnifferScreen(
                             }),
                             modifier = Modifier.weight(1f)
                         )
-                        CompactIconAction(
+                        IconButton(
                             onClick = { webViewRef?.reload() },
-                            contentDescription = "Reload",
-                            icon = Icons.Outlined.Refresh,
-                            tint = FetchbirdTokens.OnSurfaceVariant,
-                            size = 28.dp,
-                            iconSize = 16.dp,
-                            containerColor = Color.Transparent
-                        )
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Reload page", tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
                 if (pageProgress < 100) {
@@ -204,70 +222,69 @@ fun BrowserSnifferScreen(
                         progress = { pageProgress / 100f },
                         modifier = Modifier.fillMaxWidth().height(2.dp),
                         color = FetchbirdTokens.Primary,
-                        trackColor = FetchbirdTokens.SurfaceContainerLowest
+                        trackColor = FetchbirdTokens.SurfaceContainer
                     )
                 }
+                HorizontalDivider(color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.6f))
             }
         },
         bottomBar = {
-            Surface(color = FetchbirdTokens.Surface) {
+            Surface(
+                color = FetchbirdTokens.Surface,
+                border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.5f))
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .height(56.dp)
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = FetchBirdSpacing.Md),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row {
-                        IconButton(onClick = { webViewRef?.goBack() }) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Browser Back", tint = FetchbirdTokens.OnSurfaceVariant)
+                        IconButton(
+                            onClick = { webViewRef?.goBack() },
+                            modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Browser back", tint = FetchbirdTokens.OnSurfaceVariant)
                         }
-                        IconButton(onClick = { webViewRef?.goForward() }) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Browser Forward", tint = FetchbirdTokens.OnSurfaceVariant)
+                        IconButton(
+                            onClick = { webViewRef?.goForward() },
+                            modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Browser forward", tint = FetchbirdTokens.OnSurfaceVariant)
                         }
                     }
-                    StatusBadge("${sniffedItems.size} STREAMS CACHED", FetchbirdTokens.Primary, FetchbirdTokens.Primary.copy(alpha = 0.12f))
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.Home, contentDescription = "Return Home", tint = FetchbirdTokens.OnSurfaceVariant)
+                    StatusIndicator(
+                        text = "${sniffedItems.size} media found",
+                        textColor = if (sniffedItems.isNotEmpty()) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
+                        containerColor = if (sniffedItems.isNotEmpty()) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.SurfaceContainer
+                    )
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(Icons.Outlined.Home, contentDescription = "Close browser", tint = FetchbirdTokens.OnSurfaceVariant)
                     }
                 }
             }
         }
     ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(
+                horizontal = FetchBirdSpacing.ScreenHorizontal,
+                vertical = FetchBirdSpacing.Md
+            ),
+            verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
         ) {
-            // Isolation Bar
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(FetchbirdTokens.SurfaceContainerLowest)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "SANDBOX ISOLATED // EPHEMERAL COOKIES",
-                        style = FetchbirdType.LabelSm,
-                        color = FetchbirdTokens.Primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    StatusBadge("TLS 1.3", FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainer)
-                }
-            }
-
-            // Sniffer Live Detection Banner
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainerHigh, shape = RoundedCornerShape(14.dp)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Media Detector Card
+            item(key = "sniffer_banner", contentType = "banner") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -275,78 +292,42 @@ fun BrowserSnifferScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm),
+                                modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)
                             ) {
-                                Box(
-                                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.PrimaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Outlined.Radar, contentDescription = null, tint = FetchbirdTokens.OnPrimaryContainer, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Radar, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(FetchBirdIconSizes.Md))
+                                Column {
+                                    Text("Web media detector", style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                                    Text("Isolated session · Clears cookies on exit", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            text = "SNIFFER",
-                                            style = FetchbirdType.LabelLg,
-                                            color = FetchbirdTokens.OnSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        StatusBadge("${sniffedItems.size} DETECTED", FetchbirdTokens.Primary, FetchbirdTokens.TealBase.copy(alpha = 0.2f))
-                                    }
-                                    Text("Deep stream interceptor", style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            Button(
-                                enabled = filteredItems.isNotEmpty(),
-                                onClick = { onSniffAll(filteredItems) },
-                                colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.Primary, contentColor = FetchbirdTokens.OnPrimary),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Icon(Icons.Outlined.DownloadDone, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Sniff All", style = FetchbirdType.LabelMd, maxLines = 1)
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("ALL", "HLS/M3U8", "RAW MP4", "AUDIO/VTT", "ARCHIVE").forEach { cat ->
-                                val selected = selectedCategory == cat
-                                val count = if (cat == "ALL") sniffedItems.size else sniffedItems.count { it.category == cat }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) FetchbirdTokens.Primary.copy(alpha = 0.2f) else FetchbirdTokens.SurfaceContainer)
-                                        .clickable { selectedCategory = cat }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "$cat ($count)",
-                                        style = FetchbirdType.LabelSm,
-                                        color = if (selected) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
+                        FilterChipGroup(
+                            items = categoryChips,
+                            selected = selectedCategory,
+                            onSelect = { selectedCategory = it }
+                        )
+
+                        PrimaryButton(
+                            text = "Download all (${filteredItems.size})",
+                            enabled = filteredItems.isNotEmpty(),
+                            icon = Icons.Outlined.DownloadDone,
+                            onClick = { onSniffAll(filteredItems) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
 
             // Embedded Isolated Android WebView
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainerLow, shape = RoundedCornerShape(14.dp)) {
+            item(key = "sniffer_webview", contentType = "webview") {
+                FetchBirdCard(contentPadding = PaddingValues(0.dp)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(260.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(FetchBirdShapes.Card)
                     ) {
                         AndroidView(
                             factory = { ctx ->
@@ -382,7 +363,7 @@ fun BrowserSnifferScreen(
                                             mimeType = mimetype ?: "application/octet-stream",
                                             category = if (mimetype?.startsWith("video/") == true) "RAW MP4" else "ARCHIVE",
                                             sizeBytes = contentLength.takeIf { it > 0L },
-                                            qualityLabel = "Direct Download Intercept"
+                                            qualityLabel = "Direct download"
                                         )
                                         onRecordMedia(detected)
                                     })
@@ -396,102 +377,91 @@ fun BrowserSnifferScreen(
                 }
             }
 
-            // Captured Payloads Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Captured Payloads", style = FetchbirdType.HeadlineSm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                    Text("PARSED VIA ENGINE", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1)
-                }
+            item(key = "sniffer_list_hdr", contentType = "header") {
+                SectionHeader(title = "Detected media (${filteredItems.size})")
             }
 
             if (filteredItems.isEmpty()) {
-                item {
-                    Surface(color = FetchbirdTokens.SurfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
-                        Text(
-                            text = "Browse to a page with downloadable archives, MP4 videos, or HLS/DASH manifests. Intercepted URLs appear here.",
-                            style = FetchbirdType.BodySm,
-                            color = FetchbirdTokens.OnSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp)
-                        )
-                    }
+                item(key = "sniffer_empty", contentType = "empty") {
+                    EmptyState(
+                        title = "No media detected yet",
+                        description = "Browse to a page containing downloadable videos, streams, or files to capture links here.",
+                        icon = Icons.Outlined.Radar
+                    )
                 }
             } else {
                 items(filteredItems, key = { it.id }) { media ->
                     val icon = when (media.category) {
-                        "HLS/M3U8" -> Icons.Outlined.PlaylistPlay
+                        "HLS/M3U8" -> Icons.AutoMirrored.Outlined.PlaylistPlay
                         "RAW MP4" -> Icons.Outlined.Movie
                         "AUDIO/VTT" -> Icons.Outlined.GraphicEq
                         else -> Icons.Outlined.Subtitles
                     }
-                    Surface(color = FetchbirdTokens.SurfaceContainer, shape = RoundedCornerShape(12.dp)) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)
+                                ) {
                                     Box(
-                                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerHighest),
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(FetchBirdShapes.Chip)
+                                            .background(FetchbirdTokens.SurfaceContainer),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(icon, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(media.filename, style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${media.mimeType} • ${media.qualityLabel}", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1)
+                                        Text(media.filename, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${media.mimeType} · ${media.qualityLabel}", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                StatusBadge(
-                                    media.sizeBytes?.let { FormatUtils.formatBytes(it) } ?: media.category,
-                                    FetchbirdTokens.SkyAccent,
-                                    FetchbirdTokens.SkyAccent.copy(alpha = 0.16f)
+                                StatusIndicator(
+                                    text = media.sizeBytes?.let { FormatUtils.formatBytes(it) } ?: media.qualityLabel,
+                                    textColor = FetchbirdTokens.Primary,
+                                    containerColor = FetchbirdTokens.PrimaryContainer
                                 )
                             }
-                            Button(
+                            PrimaryButton(
+                                text = "Download",
+                                icon = Icons.Outlined.Download,
                                 onClick = { onSendToEngine(media) },
-                                colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.Primary, contentColor = FetchbirdTokens.OnPrimary),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth().height(38.dp)
-                            ) {
-                                Icon(Icons.Outlined.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Send to Fetchbird Engine", style = FetchbirdType.LabelMd)
-                            }
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
             }
 
-            // Interception Policy Toggles
-            item {
-                Surface(color = FetchbirdTokens.SurfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Sniffer Interception Policy", style = FetchbirdType.LabelLg, color = FetchbirdTokens.OnSurface)
-                        FetchbirdToggleRow(
-                            title = "Auto-detect Playlists",
-                            subtitle = "Deep inspect .m3u8, .mpd and raw HLS chunks",
-                            checked = settingsState.snifferAutoDetectPlaylists,
-                            onCheckedChange = { onUpdateSnifferPolicy(it, settingsState.snifferInterceptDirectFiles, settingsState.snifferStripCrossOriginReferer) }
-                        )
-                        FetchbirdToggleRow(
-                            title = "Intercept Direct Files",
-                            subtitle = "Catch .iso, .zip, .tar, .mp4 on content-disposition",
-                            checked = settingsState.snifferInterceptDirectFiles,
-                            onCheckedChange = { onUpdateSnifferPolicy(settingsState.snifferAutoDetectPlaylists, it, settingsState.snifferStripCrossOriginReferer) }
-                        )
-                        FetchbirdToggleRow(
-                            title = "Strip Cross-Origin Referrer",
-                            subtitle = "Prevent upstream site from tracking byte retrieval",
-                            checked = settingsState.snifferStripCrossOriginReferer,
-                            onCheckedChange = { onUpdateSnifferPolicy(settingsState.snifferAutoDetectPlaylists, settingsState.snifferInterceptDirectFiles, it) }
-                        )
-                    }
+            item(key = "sniffer_policies", contentType = "settings") {
+                SettingsGroup(title = "Detection settings") {
+                    SettingsToggleRow(
+                        title = "Detect streaming playlists",
+                        subtitle = "Capture HLS (.m3u8) and DASH (.mpd) manifests",
+                        checked = settingsState.snifferAutoDetectPlaylists,
+                        onCheckedChange = { onUpdateSnifferPolicy(it, settingsState.snifferInterceptDirectFiles, settingsState.snifferStripCrossOriginReferer) }
+                    )
+                    SettingsDivider()
+                    SettingsToggleRow(
+                        title = "Detect direct media & archives",
+                        subtitle = "Capture .mp4, .mkv, .zip, .iso, and direct files",
+                        checked = settingsState.snifferInterceptDirectFiles,
+                        onCheckedChange = { onUpdateSnifferPolicy(settingsState.snifferAutoDetectPlaylists, it, settingsState.snifferStripCrossOriginReferer) }
+                    )
+                    SettingsDivider()
+                    SettingsToggleRow(
+                        title = "Strip cross-origin referrers",
+                        subtitle = "Avoid sending referring page headers across domains",
+                        checked = settingsState.snifferStripCrossOriginReferer,
+                        onCheckedChange = { onUpdateSnifferPolicy(settingsState.snifferAutoDetectPlaylists, settingsState.snifferInterceptDirectFiles, it) }
+                    )
                 }
             }
         }

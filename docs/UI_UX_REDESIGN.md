@@ -14,7 +14,7 @@ This document tracks incremental execution and verification across Phases 1–9.
 | **Phase 4** | Downloads home screen redesign | Complete (Verified) | 19/19 unit tests pass; APK installed on `24069RA21C` (`86595ab9`), Light & Dark Downloads screenshots verified (`phase4_downloads_light.png`, `phase4_downloads_dark.png`) |
 | **Phase 5** | Queue screen redesign | Complete (Verified) | 19/19 unit tests pass; installed on `24069RA21C` (`86595ab9`), Light, Dark, and expanded Queue settings screenshots verified (`phase5_queue_light.png`, `phase5_queue_dark.png`, `phase5_queue_expanded_dark.png`) |
 | **Phase 6** | Activity history & Diagnostics split | Complete (Verified) | 23/23 unit tests pass (`DiagnosticEventFormatterTest` added); installed on `24069RA21C` (`86595ab9`), Light & Dark Activity (History + Diagnostics) and `Diagnostic logs` viewer verified |
-| **Phase 7** | Settings screen restructuring & dialogs | Pending | — |
+| **Phase 7** | Settings screen restructuring & dialogs | Complete (Verified) | 23/23 unit tests pass; installed on `24069RA21C` (`86595ab9`), Light & Dark Settings, Appearance radio dialog, and read-only `Global connection limit` verified |
 | **Phase 8** | Secondary screens, Share overlay, Add download & UX polish | Pending | — |
 | **Phase 9** | Final accessibility, performance & regression sign-off | Pending | — |
 
@@ -55,3 +55,10 @@ This document tracks incremental execution and verification across Phases 1–9.
 - **Activity Split & Event Formatting**: Added [DiagnosticEventFormatter.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/util/DiagnosticEventFormatter.kt) and [DiagnosticEventFormatterTest.kt](file:///c:/FetchBird/android/app/src/test/java/org/fetchbird/android/DiagnosticEventFormatterTest.kt) for human-readable event titles, domain names, and `Today`/`Yesterday`/`Earlier` grouping.
 - **Redesigned Screens**: Rebuilt [ActivityHistoryScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/ActivityHistoryScreen.kt) with segmented **Download history** vs **Diagnostics** views, honest verification count (`"No files verified yet"` when 0), chronological sections, expandable `MonoLog` technical entries, and `ConfirmationDialog` on destructive delete/purge; aligned [DiagnosticsViewerScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/DiagnosticsViewerScreen.kt) with the design system.
 - **Verification (`86595ab9`)**: 23/23 unit tests passed; Dark (`phase6_activity_history_dark.png`, `phase6_activity_diag_dark.png`, `phase6_diag_viewer_dark.png`) and Light (`phase6_activity_diag_light.png`) screenshots verified with zero runtime errors.
+
+---
+
+## Phase 7 Notes
+- **Settings Architecture**: Rebuilt [SettingsScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/SettingsScreen.kt) into iOS-Settings-style `SettingsGroup` categories (`General`, `Downloads`, `Network & scheduling`, `Privacy & security`, `Advanced`, `About`) on `FetchbirdTokens.Background`.
+- **Dialogs & Constraints**: Added radio picker dialogs for `Appearance` (`System default`, `Light`, `Dark`) and `Download speed limit` (verified bytes/sec values wired in [MainActivity.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/MainActivity.kt)), accessible 48dp `-`/`+` connection stepper (`1–16`), and kept `Global connection limit` strictly read-only.
+- **Verification (`86595ab9`)**: 23/23 unit tests passed; Light (`phase7_settings_light.png`), Dark (`phase7_settings_top_dark.png`, `phase7_settings_bottom_dark.png`), and `Appearance` dialog (`phase7_appearance_dialog.png`) screenshots inspected with zero clipping or errors.

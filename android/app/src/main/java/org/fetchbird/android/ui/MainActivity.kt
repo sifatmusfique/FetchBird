@@ -379,11 +379,22 @@ private fun FetchbirdAppRoot(
                                         val nextMode = if (v) ThemeMode.DARK else ThemeMode.LIGHT
                                         app.settings.update { it.copy(themeMode = nextMode, darkThemeEnabled = v) }
                                     },
+                                    onSelectThemeMode = { mode ->
+                                        app.settings.update {
+                                            it.copy(
+                                                themeMode = mode,
+                                                darkThemeEnabled = mode == ThemeMode.DARK
+                                            )
+                                        }
+                                    },
                                     onCycleSpeedLimit = {
                                         val steps = listOf(0L, 1024L * 1024L, 5L * 1024L * 1024L, 10L * 1024L * 1024L, 25L * 1024L * 1024L)
                                         val curIdx = steps.indexOf(settingsState.speedLimitBytesPerSec)
                                         val nextLimit = steps[(curIdx + 1) % steps.size]
                                         app.settings.update { it.copy(speedLimitBytesPerSec = nextLimit) }
+                                    },
+                                    onSelectSpeedLimit = { limitBps ->
+                                        app.settings.update { it.copy(speedLimitBytesPerSec = limitBps) }
                                     },
                                     onPickSafDirectory = { safTreeLauncher.launch(null) },
                                     onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },

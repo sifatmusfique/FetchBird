@@ -1,6 +1,8 @@
 package org.fetchbird.android.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -20,6 +22,7 @@ import org.fetchbird.android.R
 
 @Immutable
 data class FetchbirdColorPalette(
+    val background: Color,
     val surface: Color,
     val surfaceDim: Color,
     val surfaceBright: Color,
@@ -59,79 +62,81 @@ data class FetchbirdColorPalette(
 )
 
 private val FetchbirdDarkPalette = FetchbirdColorPalette(
-    surface = Color(0xFF101414),
-    surfaceDim = Color(0xFF101414),
-    surfaceBright = Color(0xFF363A39),
-    surfaceContainerLowest = Color(0xFF0B0F0E),
-    surfaceContainerLow = Color(0xFF181C1C),
-    surfaceContainer = Color(0xFF1C2020),
-    surfaceContainerHigh = Color(0xFF262B2A),
-    surfaceContainerHighest = Color(0xFF313635),
-    onSurface = Color(0xFFE0E3E1),
-    onSurfaceVariant = Color(0xFFBDC9C6),
-    outline = Color(0xFF889391),
-    outlineVariant = Color(0xFF3E4947),
-    primary = Color(0xFF80D5CB),
-    onPrimary = Color(0xFF003733),
-    primaryContainer = Color(0xFF0F766E),
-    onPrimaryContainer = Color(0xFFA3FAEF),
-    primaryFixed = Color(0xFF9CF2E8),
-    primaryFixedDim = Color(0xFF80D5CB),
-    tealBase = Color(0xFF0D9488),
-    secondary = Color(0xFF7BD0FF),
-    onSecondary = Color(0xFF00354A),
-    secondaryContainer = Color(0xFF00A6E0),
-    onSecondaryContainer = Color(0xFF00374D),
-    secondaryFixed = Color(0xFFC4E7FF),
+    background = Color(0xFF0F1419),
+    surface = Color(0xFF1A2229),
+    surfaceDim = Color(0xFF0F1419),
+    surfaceBright = Color(0xFF2C3842),
+    surfaceContainerLowest = Color(0xFF0B1015),
+    surfaceContainerLow = Color(0xFF141B22),
+    surfaceContainer = Color(0xFF1A2229),
+    surfaceContainerHigh = Color(0xFF222C34),
+    surfaceContainerHighest = Color(0xFF2B3741),
+    onSurface = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFF2A3642),
+    primary = Color(0xFF2DD4BF),
+    onPrimary = Color(0xFF042F2E),
+    primaryContainer = Color(0xFF134E4A),
+    onPrimaryContainer = Color(0xFFCCFBF1),
+    primaryFixed = Color(0xFF99F6E4),
+    primaryFixedDim = Color(0xFF2DD4BF),
+    tealBase = Color(0xFF2DD4BF),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF082F49),
+    secondaryContainer = Color(0xFF0C4A6E),
+    onSecondaryContainer = Color(0xFFE0F2FE),
+    secondaryFixed = Color(0xFFBAE6FD),
     skyAccent = Color(0xFF38BDF8),
-    tertiary = Color(0xFFFFB598),
-    onTertiary = Color(0xFF552007),
-    tertiaryContainer = Color(0xFF9C573A),
-    onTertiaryContainer = Color(0xFFFFE5DB),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
-    statusSuccess = Color(0xFF16A34A),
+    tertiary = Color(0xFFFBBF24),
+    onTertiary = Color(0xFF451A03),
+    tertiaryContainer = Color(0xFF78350F),
+    onTertiaryContainer = Color(0xFFFEF3C7),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2),
+    statusSuccess = Color(0xFF22C55E),
     statusWarning = Color(0xFFF59E0B),
-    statusError = Color(0xFFDC2626)
+    statusError = Color(0xFFF87171)
 )
 
 private val FetchbirdLightPalette = FetchbirdColorPalette(
+    background = Color(0xFFF8FAFC),
     surface = Color(0xFFFFFFFF),
-    surfaceDim = Color(0xFFF2F6F6),
+    surfaceDim = Color(0xFFF8FAFC),
     surfaceBright = Color(0xFFFFFFFF),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF5F8F8),
-    surfaceContainer = Color(0xFFECF2F2),
-    surfaceContainerHigh = Color(0xFFE1EAEA),
-    surfaceContainerHighest = Color(0xFFD5E1E1),
-    onSurface = Color(0xFF0E1717),
-    onSurfaceVariant = Color(0xFF475755),
-    outline = Color(0xFF6B7C7A),
-    outlineVariant = Color(0xFFCBD8D6),
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainerHigh = Color(0xFFE2E8F0),
+    surfaceContainerHighest = Color(0xFFCBD5E1),
+    onSurface = Color(0xFF111827),
+    onSurfaceVariant = Color(0xFF64748B),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFFE2E8F0),
     primary = Color(0xFF0F766E),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFCCFBF1),
     onPrimaryContainer = Color(0xFF042F2C),
     primaryFixed = Color(0xFF99F6E4),
-    primaryFixedDim = Color(0xFF5EEAD4),
-    tealBase = Color(0xFF0D9488),
-    secondary = Color(0xFF0284C7),
+    primaryFixedDim = Color(0xFF2DD4BF),
+    tealBase = Color(0xFF0F766E),
+    secondary = Color(0xFF0369A1),
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFE0F2FE),
-    onSecondaryContainer = Color(0xFF082F49),
+    onSecondaryContainer = Color(0xFF0C4A6E),
     secondaryFixed = Color(0xFFBAE6FD),
     skyAccent = Color(0xFF0284C7),
-    tertiary = Color(0xFFC2410C),
+    tertiary = Color(0xFFD97706),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFFEDD5),
-    onTertiaryContainer = Color(0xFF431407),
+    tertiaryContainer = Color(0xFFFEF3C7),
+    onTertiaryContainer = Color(0xFF78350F),
     error = Color(0xFFDC2626),
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF7F1D1D),
-    statusSuccess = Color(0xFF15803D),
+    onErrorContainer = Color(0xFF991B1B),
+    statusSuccess = Color(0xFF16A34A),
     statusWarning = Color(0xFFD97706),
     statusError = Color(0xFFDC2626)
 )
@@ -139,9 +144,67 @@ private val FetchbirdLightPalette = FetchbirdColorPalette(
 val LocalFetchbirdColors = staticCompositionLocalOf { FetchbirdDarkPalette }
 
 /**
- * Dynamic design tokens synced with Dark & White Mode.
+ * Centralized spacing tokens (4dp grid: 4, 8, 12, 16, 24, 32dp).
+ */
+object FetchBirdSpacing {
+    val Xxs = 4.dp
+    val Xs = 4.dp
+    val Sm = 8.dp
+    val Md = 12.dp
+    val Lg = 16.dp
+    val Xl = 24.dp
+    val Xxl = 32.dp
+    val ScreenHorizontal = 16.dp
+}
+
+/**
+ * Centralized shape tokens aligned with Linear / Material 3 balance.
+ */
+object FetchBirdShapes {
+    val Card = RoundedCornerShape(16.dp)
+    val Button = RoundedCornerShape(12.dp)
+    val Input = RoundedCornerShape(12.dp)
+    val Chip = RoundedCornerShape(10.dp)
+    val Badge = RoundedCornerShape(6.dp)
+    val SheetTop = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+}
+
+/**
+ * Centralized icon size tokens.
+ */
+object FetchBirdIconSizes {
+    val Xs = 14.dp
+    val Sm = 16.dp
+    val Md = 20.dp
+    val Lg = 24.dp
+    val Xl = 32.dp
+}
+
+/**
+ * Centralized component dimensions and accessibility constraints.
+ */
+object FetchBirdDimensions {
+    val MinTouchTarget = 48.dp
+    val TopBarHeight = 64.dp
+    val BottomNavHeight = 68.dp
+    val ButtonHeight = 48.dp
+    val ProgressHeight = 6.dp
+}
+
+/**
+ * Centralized motion durations (restrained 150-250ms range).
+ */
+object FetchBirdMotion {
+    const val FastMs = 150
+    const val NormalMs = 200
+    const val SlowMs = 250
+}
+
+/**
+ * Dynamic semantic color and token accessors synced with ThemeMode (System / Light / Dark).
  */
 object FetchbirdTokens {
+    val Background: Color @Composable @ReadOnlyComposable get() = LocalFetchbirdColors.current.background
     val Surface: Color @Composable @ReadOnlyComposable get() = LocalFetchbirdColors.current.surface
     val SurfaceDim: Color @Composable @ReadOnlyComposable get() = LocalFetchbirdColors.current.surfaceDim
     val SurfaceBright: Color @Composable @ReadOnlyComposable get() = LocalFetchbirdColors.current.surfaceBright
@@ -184,14 +247,15 @@ object FetchbirdTokens {
     val StatusWarning: Color @Composable @ReadOnlyComposable get() = LocalFetchbirdColors.current.statusWarning
     val StatusError: Color @Composable @ReadOnlyComposable get() = LocalFetchbirdColors.current.statusError
 
-    val RadiusCard = 12.dp
+    val RadiusCard = 16.dp
+    val RadiusButton = 12.dp
     val RadiusPill = 8.dp
-    val MinTouchTarget = 48.dp
-    val SpaceXs = 4.dp
-    val SpaceSm = 8.dp
-    val SpaceMd = 16.dp
-    val SpaceLg = 24.dp
-    val SpaceXl = 32.dp
+    val MinTouchTarget = FetchBirdDimensions.MinTouchTarget
+    val SpaceXs = FetchBirdSpacing.Xs
+    val SpaceSm = FetchBirdSpacing.Sm
+    val SpaceMd = FetchBirdSpacing.Lg
+    val SpaceLg = FetchBirdSpacing.Xl
+    val SpaceXl = FetchBirdSpacing.Xxl
 }
 
 private val FetchbirdDarkColorScheme = darkColorScheme(
@@ -207,11 +271,11 @@ private val FetchbirdDarkColorScheme = darkColorScheme(
     onTertiary = FetchbirdDarkPalette.onTertiary,
     tertiaryContainer = FetchbirdDarkPalette.tertiaryContainer,
     onTertiaryContainer = FetchbirdDarkPalette.onTertiaryContainer,
-    background = FetchbirdDarkPalette.surface,
+    background = FetchbirdDarkPalette.background,
     onBackground = FetchbirdDarkPalette.onSurface,
     surface = FetchbirdDarkPalette.surface,
     onSurface = FetchbirdDarkPalette.onSurface,
-    surfaceVariant = FetchbirdDarkPalette.surfaceContainerHighest,
+    surfaceVariant = FetchbirdDarkPalette.surfaceContainerHigh,
     onSurfaceVariant = FetchbirdDarkPalette.onSurfaceVariant,
     surfaceContainerLowest = FetchbirdDarkPalette.surfaceContainerLowest,
     surfaceContainerLow = FetchbirdDarkPalette.surfaceContainerLow,
@@ -239,11 +303,11 @@ private val FetchbirdLightColorScheme = lightColorScheme(
     onTertiary = FetchbirdLightPalette.onTertiary,
     tertiaryContainer = FetchbirdLightPalette.tertiaryContainer,
     onTertiaryContainer = FetchbirdLightPalette.onTertiaryContainer,
-    background = FetchbirdLightPalette.surface,
+    background = FetchbirdLightPalette.background,
     onBackground = FetchbirdLightPalette.onSurface,
     surface = FetchbirdLightPalette.surface,
     onSurface = FetchbirdLightPalette.onSurface,
-    surfaceVariant = FetchbirdLightPalette.surfaceContainerHigh,
+    surfaceVariant = FetchbirdLightPalette.surfaceContainer,
     onSurfaceVariant = FetchbirdLightPalette.onSurfaceVariant,
     surfaceContainerLowest = FetchbirdLightPalette.surfaceContainerLowest,
     surfaceContainerLow = FetchbirdLightPalette.surfaceContainerLow,
@@ -258,12 +322,23 @@ private val FetchbirdLightColorScheme = lightColorScheme(
     onErrorContainer = FetchbirdLightPalette.onErrorContainer
 )
 
+private val FetchBirdMaterialShapes = Shapes(
+    extraSmall = FetchBirdShapes.Badge,
+    small = FetchBirdShapes.Chip,
+    medium = FetchBirdShapes.Card,
+    large = FetchBirdShapes.Card,
+    extraLarge = RoundedCornerShape(24.dp)
+)
+
 object FetchbirdType {
-    val HeadlineFont = FontFamily(
-        Font(R.font.space_grotesk, FontWeight.Normal),
-        Font(R.font.space_grotesk, FontWeight.Medium),
-        Font(R.font.space_grotesk, FontWeight.SemiBold),
-        Font(R.font.space_grotesk, FontWeight.Bold)
+    val InterFont = FontFamily(
+        Font(R.font.inter_regular, FontWeight.Normal),
+        Font(R.font.inter_medium, FontWeight.Medium),
+        Font(R.font.inter_semibold, FontWeight.SemiBold),
+        Font(R.font.inter_bold, FontWeight.Bold)
+    )
+    val ManropeFont = FontFamily(
+        Font(R.font.manrope_bold, FontWeight.Bold)
     )
     val MonoFont = FontFamily(
         Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
@@ -272,83 +347,122 @@ object FetchbirdType {
         Font(R.font.jetbrains_mono_semibold, FontWeight.Bold)
     )
 
-    val DisplayLg = TextStyle(
-        fontFamily = HeadlineFont,
-        fontSize = 38.sp,
-        lineHeight = 44.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.5).sp
-    )
-    val HeadlineLgMobile = TextStyle(
-        fontFamily = HeadlineFont,
-        fontSize = 26.sp,
-        lineHeight = 34.sp,
-        fontWeight = FontWeight.Bold
-    )
-    val HeadlineMd = TextStyle(
-        fontFamily = HeadlineFont,
+    // Semantic FetchBird Typography Scale
+    val BrandWordmark = TextStyle(
+        fontFamily = ManropeFont,
         fontSize = 22.sp,
         lineHeight = 28.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp
+    )
+    val LargeTitle = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 24.sp,
+        lineHeight = 32.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp
+    )
+    val ScreenTitle = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.15).sp
+    )
+    val SectionHeading = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold
     )
-    val HeadlineSm = TextStyle(
-        fontFamily = HeadlineFont,
-        fontSize = 18.sp,
-        lineHeight = 23.sp,
-        fontWeight = FontWeight.SemiBold
+    val ItemTitle = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+        fontWeight = FontWeight.Medium
     )
-    val BodyLg = TextStyle(
-        fontFamily = MonoFont,
+    val Body = TextStyle(
+        fontFamily = InterFont,
         fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Normal
+    )
+    val Supporting = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Normal
+    )
+    val ButtonLabel = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+    val NavLabel = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium
+    )
+
+    // Technical & Diagnostic Monospace Styles (restricted to metrics, hashes, URLs, logs)
+    val MonoMetricLg = TextStyle(
+        fontFamily = MonoFont,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.5).sp
+    )
+    val MonoMetricMd = TextStyle(
+        fontFamily = MonoFont,
+        fontSize = 15.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Medium
     )
-    val BodyMd = TextStyle(
+    val MonoMetricSm = TextStyle(
         fontFamily = MonoFont,
-        fontSize = 12.5.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium
+    )
+    val MonoLog = TextStyle(
+        fontFamily = MonoFont,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        fontWeight = FontWeight.Normal
+    )
+
+    // Backwards-compatible token aliases mapping existing call sites onto the new typography scale
+    val DisplayLg = MonoMetricLg
+    val HeadlineLgMobile = LargeTitle
+    val HeadlineMd = ScreenTitle
+    val HeadlineSm = SectionHeading
+    val BodyLg = ItemTitle
+    val BodyMd = Body
+    val BodySm = TextStyle(
+        fontFamily = InterFont,
+        fontSize = 13.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.Normal
     )
-    val BodySm = TextStyle(
-        fontFamily = MonoFont,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        fontWeight = FontWeight.Normal
-    )
-    val LabelLg = TextStyle(
-        fontFamily = MonoFont,
-        fontSize = 11.5.sp,
-        lineHeight = 15.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.2.sp
-    )
-    val LabelMd = TextStyle(
-        fontFamily = MonoFont,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.25.sp
-    )
-    val LabelSm = TextStyle(
-        fontFamily = MonoFont,
-        fontSize = 9.5.sp,
-        lineHeight = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.25.sp
-    )
+    val LabelLg = ButtonLabel
+    val LabelMd = NavLabel
+    val LabelSm = Supporting
 }
 
 private val FetchbirdTypography = Typography(
-    displayLarge = FetchbirdType.DisplayLg,
-    headlineLarge = FetchbirdType.HeadlineLgMobile,
-    headlineMedium = FetchbirdType.HeadlineMd,
-    headlineSmall = FetchbirdType.HeadlineSm,
-    bodyLarge = FetchbirdType.BodyLg,
-    bodyMedium = FetchbirdType.BodyMd,
-    bodySmall = FetchbirdType.BodySm,
-    labelLarge = FetchbirdType.LabelLg,
-    labelMedium = FetchbirdType.LabelMd,
-    labelSmall = FetchbirdType.LabelSm
+    displayLarge = FetchbirdType.MonoMetricLg,
+    headlineLarge = FetchbirdType.LargeTitle,
+    headlineMedium = FetchbirdType.ScreenTitle,
+    headlineSmall = FetchbirdType.SectionHeading,
+    titleMedium = FetchbirdType.ItemTitle,
+    bodyLarge = FetchbirdType.ItemTitle,
+    bodyMedium = FetchbirdType.Body,
+    bodySmall = FetchbirdType.Supporting,
+    labelLarge = FetchbirdType.ButtonLabel,
+    labelMedium = FetchbirdType.NavLabel,
+    labelSmall = FetchbirdType.Supporting
 )
 
 @Composable
@@ -361,6 +475,7 @@ fun FetchbirdTheme(
         MaterialTheme(
             colorScheme = if (darkTheme) FetchbirdDarkColorScheme else FetchbirdLightColorScheme,
             typography = FetchbirdTypography,
+            shapes = FetchBirdMaterialShapes,
             content = content
         )
     }

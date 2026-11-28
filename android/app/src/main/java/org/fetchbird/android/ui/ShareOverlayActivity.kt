@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -114,7 +115,16 @@ class ShareOverlayActivity : ComponentActivity() {
         val app = application as FetchBirdApp
         setContent {
             val settingsState by app.settings.state.collectAsState()
-            FetchbirdTheme(darkTheme = settingsState.darkThemeEnabled) {
+            val useDarkTheme = settingsState.resolveDarkTheme(isSystemInDarkTheme())
+            LaunchedEffect(useDarkTheme) {
+                val style = if (useDarkTheme) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            FetchbirdTheme(darkTheme = useDarkTheme) {
                 ShareOverlaySheetHost(
                     app = app,
                     settingsState = settingsState,

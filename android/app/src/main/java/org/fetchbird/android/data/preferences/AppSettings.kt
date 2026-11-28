@@ -8,6 +8,26 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.fetchbird.android.domain.model.ScheduleRules
 
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK;
+
+    companion object {
+        fun fromStored(storedMode: String?, legacyDarkTheme: Boolean?): ThemeMode {
+            val parsed = storedMode?.let { raw ->
+                entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+            }
+            if (parsed != null) return parsed
+            return when (legacyDarkTheme) {
+                true -> DARK
+                false -> LIGHT
+                null -> SYSTEM
+            }
+        }
+    }
+}
+
 @Immutable
 data class AppSettingsState(
     val onboardingCompleted: Boolean = false,
@@ -25,6 +45,7 @@ data class AppSettingsState(
     val defaultSafDisplayPath: String = "/storage/emulated/0/Download/Fetchbird",
     val strictSafCommitGate: Boolean = true,
     val autoGenerateSha256Manifest: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val darkThemeEnabled: Boolean = true,
     val redactBearerTokens: Boolean = true,
     val maskHostIpAndSignatures: Boolean = true,
@@ -33,7 +54,13 @@ data class AppSettingsState(
     val snifferInterceptDirectFiles: Boolean = true,
     val snifferStripCrossOriginReferer: Boolean = true,
     val scheduleRules: ScheduleRules = ScheduleRules()
-)
+) {
+    fun resolveDarkTheme(systemIsDark: Boolean): Boolean = when (themeMode) {
+        ThemeMode.SYSTEM -> systemIsDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+}
 
 class AppSettings(context: Context) {
     private val prefs: SharedPreferences =
@@ -45,6 +72,8 @@ class AppSettings(context: Context) {
     private fun load(): AppSettingsState {
         val ssidRaw = prefs.getString("sched_ssids", "Home_5G_Fiber,Office_Corp") ?: ""
         val ssids = ssidRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val legacyDark = if (prefs.contains("dark_theme")) prefs.getBoolean("dark_theme", true) else null
+        val resolvedMode = ThemeMode.fromStored(prefs.getString("theme_mode", null), legacyDark)
         return AppSettingsState(
             onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
             defaultThreadsPerTask = prefs.getInt("default_threads", 8).coerceIn(1, 16),
@@ -61,7 +90,8 @@ class AppSettings(context: Context) {
                 ?: "/storage/emulated/0/Download/Fetchbird",
             strictSafCommitGate = prefs.getBoolean("strict_saf_gate", true),
             autoGenerateSha256Manifest = prefs.getBoolean("auto_sha256_manifest", true),
-            darkThemeEnabled = prefs.getBoolean("dark_theme", true),
+            themeMode = resolvedMode,
+            darkThemeEnabled = resolvedMode != ThemeMode.LIGHT,
             redactBearerTokens = prefs.getBoolean("redact_tokens", true),
             maskHostIpAndSignatures = prefs.getBoolean("mask_ips_sigs", true),
             anonymizeFilePaths = prefs.getBoolean("anonymize_paths", false),
@@ -101,7 +131,8 @@ class AppSettings(context: Context) {
             putString("saf_display_path", next.defaultSafDisplayPath)
             putBoolean("strict_saf_gate", next.strictSafCommitGate)
             putBoolean("auto_sha256_manifest", next.autoGenerateSha256Manifest)
-            putBoolean("dark_theme", next.darkThemeEnabled)
+            putString("theme_mode", next.themeMode.name)
+            putBoolean("dark_theme", next.themeMode != ThemeMode.LIGHT)
             putBoolean("redact_tokens", next.redactBearerTokens)
             putBoolean("mask_ips_sigs", next.maskHostIpAndSignatures)
             putBoolean("anonymize_paths", next.anonymizeFilePaths)

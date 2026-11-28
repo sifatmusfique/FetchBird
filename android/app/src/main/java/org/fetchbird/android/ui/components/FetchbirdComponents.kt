@@ -107,8 +107,8 @@ fun FetchbirdMainTopBar(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "Fetchbird",
-                            style = FetchbirdType.HeadlineSm,
+                            text = "FetchBird",
+                            style = FetchbirdType.BrandWordmark,
                             color = FetchbirdTokens.OnSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

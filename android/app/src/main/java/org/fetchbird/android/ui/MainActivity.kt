@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import kotlinx.coroutines.launch
 import org.fetchbird.android.FetchBirdApp
 import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.data.preferences.AppSettingsState
+import org.fetchbird.android.data.preferences.ThemeMode
 import org.fetchbird.android.engine.LiveTaskTelemetry
 import org.fetchbird.android.domain.util.FormatUtils
 import org.fetchbird.android.storage.saf.SafManager
@@ -88,18 +90,21 @@ class MainActivity : ComponentActivity() {
         val app = application as FetchBirdApp
         setContent {
             val settingsState by app.settings.state.collectAsState()
-            LaunchedEffect(settingsState.darkThemeEnabled) {
-                val style = if (settingsState.darkThemeEnabled) {
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = settingsState.resolveDarkTheme(systemDark)
+            LaunchedEffect(useDarkTheme) {
+                val style = if (useDarkTheme) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            FetchbirdTheme(darkTheme = settingsState.darkThemeEnabled) {
+            FetchbirdTheme(darkTheme = useDarkTheme) {
                 FetchbirdAppRoot(
                     app = app,
                     settingsState = settingsState,
+                    useDarkTheme = useDarkTheme,
                     incomingSharedUrl = sharedUrlState.value,
                     onConsumeSharedUrl = { sharedUrlState.value = null }
                 )
@@ -139,6 +144,7 @@ private val MainTabRoutes = listOf(
 private fun FetchbirdAppRoot(
     app: FetchBirdApp,
     settingsState: AppSettingsState,
+    useDarkTheme: Boolean,
     incomingSharedUrl: String?,
     onConsumeSharedUrl: () -> Unit
 ) {
@@ -213,9 +219,12 @@ private fun FetchbirdAppRoot(
                 FetchbirdMainTopBar(
                     subtitle = tabSubtitle,
                     isOnline = isOnline,
-                    isDarkTheme = settingsState.darkThemeEnabled,
+                    isDarkTheme = useDarkTheme,
                     onToggleTheme = {
-                        app.settings.update { it.copy(darkThemeEnabled = !it.darkThemeEnabled) }
+                        val nextMode = if (useDarkTheme) ThemeMode.LIGHT else ThemeMode.DARK
+                        app.settings.update {
+                            it.copy(themeMode = nextMode, darkThemeEnabled = nextMode == ThemeMode.DARK)
+                        }
                     },
                     onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
                     onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
@@ -358,7 +367,10 @@ private fun FetchbirdAppRoot(
                                     onToggleDynamicRealloc = { v -> app.settings.update { it.copy(dynamicRangeReallocation = v) } },
                                     onTogglePrealloc = { v -> app.settings.update { it.copy(preallocateDiskSpace = v) } },
                                     onToggleWifiOnlyLarge = { v -> app.settings.update { it.copy(wifiOnlyLargeFiles = v) } },
-                                    onToggleDarkTheme = { v -> app.settings.update { it.copy(darkThemeEnabled = v) } },
+                                    onToggleDarkTheme = { v ->
+                                        val nextMode = if (v) ThemeMode.DARK else ThemeMode.LIGHT
+                                        app.settings.update { it.copy(themeMode = nextMode, darkThemeEnabled = v) }
+                                    },
                                     onCycleSpeedLimit = {
                                         val steps = listOf(0L, 1024L * 1024L, 5L * 1024L * 1024L, 10L * 1024L * 1024L, 25L * 1024L * 1024L)
                                         val curIdx = steps.indexOf(settingsState.speedLimitBytesPerSec)

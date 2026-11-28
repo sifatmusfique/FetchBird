@@ -5,8 +5,6 @@ import android.os.SystemClock
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
-import com.yausername.youtubedl_android.mapper.VideoFormat
-import com.yausername.youtubedl_android.mapper.VideoInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -15,6 +13,7 @@ import kotlinx.coroutines.withContext
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.model.SocialMediaFormatOption
 import org.fetchbird.android.domain.util.FormatUtils
+import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
@@ -356,24 +355,65 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
-    private fun fetchVideoInfoAndCache(trimmed: String, request: YoutubeDLRequest): VideoInfo {
+    private data class ExtractedInfo(
+        val title: String?,
+        val uploader: String?,
+        val durationSeconds: Long?,
+        val webpageUrl: String?,
+        val extractor: String?,
+        val thumbnail: String?,
+        val formats: List<SocialRawFormat>
+    )
+
+    private fun fetchVideoInfoAndCache(trimmed: String, request: YoutubeDLRequest): ExtractedInfo {
         request.addOption("--dump-json")
         val response = YoutubeDL.getInstance().execute(request)
         val rawJson = response.out?.trim().orEmpty()
-        val info = YoutubeDL.getInstance().objectMapper.readValue(rawJson, VideoInfo::class.java)
-            ?: throw IllegalStateException("Failed to fetch video information")
+        if (!rawJson.startsWith("{")) {
+            throw IllegalStateException("Failed to fetch video information")
+        }
+        val json = JSONObject(rawJson)
         runCatching {
             infoCacheDir.mkdirs()
             infoCacheFile(trimmed).writeText(rawJson)
         }
-        return info
+        val fmtArray = json.optJSONArray("formats")
+        val parsedFormats = if (fmtArray != null) {
+            List(fmtArray.length()) { idx ->
+                val obj = fmtArray.optJSONObject(idx) ?: return@List null
+                val exactSize = obj.optLong("filesize", -1L).takeIf { it > 0L }
+                    ?: obj.optLong("filesize_approx", -1L).takeIf { it > 0L }
+                val vCodec = obj.optString("vcodec", "")
+                val aCodec = obj.optString("acodec", "")
+                SocialRawFormat(
+                    height = obj.optInt("height", 0),
+                    ext = obj.optString("ext", "mp4").ifBlank { "mp4" },
+                    hasVideo = vCodec.isNotBlank() && vCodec != "none",
+                    hasAudio = aCodec.isNotBlank() && aCodec != "none",
+                    fileSizeBytes = exactSize,
+                    tbrKbps = obj.optDouble("tbr", 0.0).toInt().coerceAtLeast(0),
+                    abrKbps = obj.optDouble("abr", 0.0).toInt().coerceAtLeast(0)
+                )
+            }.filterNotNull()
+        } else {
+            emptyList()
+        }
+        return ExtractedInfo(
+            title = json.optString("title", "").takeIf { it.isNotBlank() },
+            uploader = json.optString("uploader", "").takeIf { it.isNotBlank() },
+            durationSeconds = json.optDouble("duration", 0.0).toLong().takeIf { it > 0L },
+            webpageUrl = json.optString("webpage_url", "").takeIf { it.isNotBlank() },
+            extractor = json.optString("extractor", "").takeIf { it.isNotBlank() },
+            thumbnail = json.optString("thumbnail", "").takeIf { it.isNotBlank() },
+            formats = parsedFormats
+        )
     }
 
     suspend fun extractMetadata(url: String): ProbeMetadata = withContext(Dispatchers.IO) {
         ensureInitialized()
         val startNs = System.nanoTime()
         val trimmed = url.trim()
-        val info: VideoInfo = activeWithTracking {
+        val info: ExtractedInfo = activeWithTracking {
             try {
                 val request = YoutubeDLRequest(trimmed).apply {
                     applyCommonOptions(this, trimmed, includeRemoteComponents = false)
@@ -397,24 +437,9 @@ class SocialMediaExtractor(private val context: Context) {
         }
         val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
-        val rawFormats = info.formats.orEmpty().map { fmt: VideoFormat ->
-            val rawSize = fmt.fileSize.takeIf { it > 0L } ?: fmt.fileSizeApproximate.takeIf { it > 0L }
-            val vCodec = fmt.vcodec.orEmpty()
-            val aCodec = fmt.acodec.orEmpty()
-            SocialRawFormat(
-                height = fmt.height,
-                ext = fmt.ext ?: "mp4",
-                hasVideo = vCodec.isNotBlank() && vCodec != "none",
-                hasAudio = aCodec.isNotBlank() && aCodec != "none",
-                fileSizeBytes = rawSize,
-                tbrKbps = fmt.tbr,
-                abrKbps = fmt.abr
-            )
-        }
-        val durationSec = info.duration.toLong().takeIf { it > 0L }
-        val options = SocialUrlClassifier.buildFormatOptions(rawFormats, durationSec)
+        val options = SocialUrlClassifier.buildFormatOptions(info.formats, info.durationSeconds)
         val platform = SocialUrlClassifier.detectPlatformLabel(trimmed, info.extractor)
-        val cleanTitle = FormatUtils.sanitizeFilename(info.title?.takeIf { it.isNotBlank() } ?: "${platform}_video")
+        val cleanTitle = FormatUtils.sanitizeFilename(info.title ?: "${platform}_video")
         val suggestedFilename = if (cleanTitle.endsWith(".mp4", true) || cleanTitle.endsWith(".m4a", true) || cleanTitle.endsWith(".mp3", true)) {
             cleanTitle
         } else {
@@ -436,8 +461,8 @@ class SocialMediaExtractor(private val context: Context) {
             isSocialMedia = true,
             socialPlatform = platform,
             uploader = info.uploader,
-            durationSeconds = durationSec,
-            thumbnailUrl = info.thumbnail?.takeIf { it.isNotBlank() },
+            durationSeconds = info.durationSeconds,
+            thumbnailUrl = info.thumbnail,
             selectedFormatId = options.first().id,
             formatOptions = options
         )

@@ -1,0 +1,4 @@
+namespace fetchbird {
+    string get_engine_version();
+    boolean check_storage_capacity(string path, u64 required_bytes);
+};

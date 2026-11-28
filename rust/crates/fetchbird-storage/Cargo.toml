@@ -1,0 +1,12 @@
+﻿[package]
+name = "fetchbird-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fetchbird-core.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+crc32fast.workspace = true

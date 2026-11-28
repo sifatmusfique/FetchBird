@@ -1,0 +1,19 @@
+[package]
+name = "fetchbird-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fetchbird-core.workspace = true
+fetchbird-storage.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+
+[dev-dependencies]
+ring = "0.17"
+

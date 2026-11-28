@@ -1,0 +1,12 @@
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+rust/target/
+.idea/
+*.iml
+*.apk
+*.aab
+.DS_Store
+Thumbs.db

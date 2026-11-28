@@ -1,0 +1,98 @@
+package org.fetchbird.android
+
+import org.fetchbird.android.data.local.SegmentEntity
+import org.fetchbird.android.engine.TransferResumePlanner
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TransferResumeLogicTest {
+
+    @Test
+    fun `computeCommittedBytes sums partial and verified segment offsets accurately`() {
+        val segments = listOf(
+            SegmentEntity("d1_seg_0", "d1", 0, 0L, 1_310_719L, 1_310_720L, "VERIFIED"),
+            SegmentEntity("d1_seg_1", "d1", 1, 1_310_720L, 2_621_439L, 2_102_731L, "PAUSED"),
+            SegmentEntity("d1_seg_2", "d1", 2, 2_621_440L, 3_932_159L, 2_621_440L, "PAUSED")
+        )
+
+        val committed = TransferResumePlanner.computeCommittedBytes(segments)
+        assertEquals(1_310_720L + (2_102_731L - 1_310_720L), committed)
+    }
+
+    @Test
+    fun `canReuseParallelSegments requires staging file and matching byte span`() {
+        val segments = listOf(
+            SegmentEntity("d1_seg_0", "d1", 0, 0L, 4_999_999L, 2_000_000L, "PAUSED"),
+            SegmentEntity("d1_seg_1", "d1", 1, 5_000_000L, 9_999_999L, 6_500_000L, "PAUSED")
+        )
+
+        assertTrue(TransferResumePlanner.canReuseParallelSegments(segments, stagingExists = true, expectedTotalBytes = 10_000_000L))
+        assertFalse(TransferResumePlanner.canReuseParallelSegments(segments, stagingExists = false, expectedTotalBytes = 10_000_000L))
+        assertFalse(TransferResumePlanner.canReuseParallelSegments(segments, stagingExists = true, expectedTotalBytes = 9_999_999L))
+        assertFalse(TransferResumePlanner.canReuseParallelSegments(emptyList(), stagingExists = true, expectedTotalBytes = 10_000_000L))
+    }
+
+    @Test
+    fun `hasValidatorMismatch ignores weak etag rotation when size matches and flags real changes`() {
+        assertFalse(
+            TransferResumePlanner.hasValidatorMismatch(
+                oldEtag = "W/\"node-a\"",
+                newEtag = "W/\"node-b\"",
+                oldExpectedBytes = 10_485_760L,
+                newExpectedBytes = 10_485_760L
+            )
+        )
+        assertTrue(
+            TransferResumePlanner.hasValidatorMismatch(
+                oldEtag = "\"strong-a\"",
+                newEtag = "\"strong-b\"",
+                oldExpectedBytes = 10_485_760L,
+                newExpectedBytes = 10_485_760L
+            )
+        )
+        assertTrue(
+            TransferResumePlanner.hasValidatorMismatch(
+                oldEtag = "\"same\"",
+                newEtag = "\"same\"",
+                oldExpectedBytes = 10_485_760L,
+                newExpectedBytes = 12_000_000L
+            )
+        )
+    }
+
+    @Test
+    fun `computeSequentialResumeOffset avoids preallocated zero length and uses committed offset`() {
+        assertEquals(
+            4_194_304L,
+            TransferResumePlanner.computeSequentialResumeOffset(
+                supportsRange = true,
+                stagingExists = true,
+                stagingLength = 10_485_760L,
+                existingSeg0Committed = 4_194_304L,
+                preallocateDiskSpace = true
+            )
+        )
+        assertEquals(
+            0L,
+            TransferResumePlanner.computeSequentialResumeOffset(
+                supportsRange = true,
+                stagingExists = true,
+                stagingLength = 10_485_760L,
+                existingSeg0Committed = null,
+                preallocateDiskSpace = true
+            )
+        )
+        assertEquals(
+            2_500_000L,
+            TransferResumePlanner.computeSequentialResumeOffset(
+                supportsRange = true,
+                stagingExists = true,
+                stagingLength = 2_500_000L,
+                existingSeg0Committed = null,
+                preallocateDiskSpace = false
+            )
+        )
+    }
+}

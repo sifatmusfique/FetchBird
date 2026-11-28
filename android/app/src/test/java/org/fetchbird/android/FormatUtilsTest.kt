@@ -1,0 +1,41 @@
+package org.fetchbird.android
+
+import org.fetchbird.android.domain.util.FormatUtils
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class FormatUtilsTest {
+
+    @Test
+    fun formatBytesFormatsAllRanges() {
+        assertEquals("Unknown", FormatUtils.formatBytes(null))
+        assertEquals("512 B", FormatUtils.formatBytes(512L))
+        assertEquals("1.5 KB", FormatUtils.formatBytes(1536L))
+        assertEquals("2.0 MB", FormatUtils.formatBytes(2L * 1024L * 1024L))
+        assertEquals("1.50 GB", FormatUtils.formatBytes((1.5 * 1024 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun nextAutoRenameFindsFirstFreeSuffix() {
+        val existing = setOf("ubuntu.iso", "ubuntu (1).iso", "ubuntu (2).iso")
+        assertEquals("ubuntu (3).iso", FormatUtils.nextAutoRenameFilename("ubuntu.iso", existing))
+        assertEquals("fresh.iso", FormatUtils.nextAutoRenameFilename("fresh.iso", existing))
+    }
+
+    @Test
+    fun extractFilenamePrefersContentDispositionAndSanitizes() {
+        val name = FormatUtils.extractFilenameFromUrl(
+            "https://example.com/dl?id=1",
+            "attachment; filename=\"fedora:41*workstation.iso\""
+        )
+        assertEquals("fedora_41_workstation.iso", name)
+    }
+
+    @Test
+    fun formatHourFormats12HourClock() {
+        assertEquals("12:00 AM", FormatUtils.formatHour(0))
+        assertEquals("02:00 AM", FormatUtils.formatHour(2))
+        assertEquals("12:00 PM", FormatUtils.formatHour(12))
+        assertEquals("06:00 PM", FormatUtils.formatHour(18))
+    }
+}

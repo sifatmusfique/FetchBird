@@ -1,0 +1,636 @@
+package org.fetchbird.android.ui
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import org.fetchbird.android.FetchBirdApp
+import org.fetchbird.android.domain.model.DownloadStatus
+import org.fetchbird.android.data.preferences.AppSettingsState
+import org.fetchbird.android.engine.LiveTaskTelemetry
+import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.storage.saf.SafManager
+import org.fetchbird.android.ui.components.FetchbirdAddFab
+import org.fetchbird.android.ui.components.FetchbirdBottomNavBar
+import org.fetchbird.android.ui.components.FetchbirdMainTopBar
+import org.fetchbird.android.ui.navigation.FetchbirdRoutes
+import org.fetchbird.android.ui.screens.ActivityHistoryScreen
+import org.fetchbird.android.ui.screens.AddDownloadScreen
+import org.fetchbird.android.ui.screens.AuthVaultScreen
+import org.fetchbird.android.ui.screens.BatchImportScreen
+import org.fetchbird.android.ui.screens.BearerHeadersScreen
+import org.fetchbird.android.ui.screens.BrowserSnifferScreen
+import org.fetchbird.android.ui.screens.DiagnosticsViewerScreen
+import org.fetchbird.android.ui.screens.DownloadDetailScreen
+import org.fetchbird.android.ui.screens.DownloadsHomeScreen
+import org.fetchbird.android.ui.screens.IntegrityVerificationScreen
+import org.fetchbird.android.ui.screens.OnboardingPermissionsScreen
+import org.fetchbird.android.ui.screens.QueueManagementScreen
+import org.fetchbird.android.ui.screens.ScheduledRulesScreen
+import org.fetchbird.android.ui.screens.SettingsScreen
+import org.fetchbird.android.ui.screens.StorageConflictScreen
+import org.fetchbird.android.ui.theme.FetchbirdTheme
+import org.fetchbird.android.ui.theme.FetchbirdTokens
+import java.net.URLDecoder
+
+class MainActivity : ComponentActivity() {
+
+    companion object {
+        const val EXTRA_TARGET_URL = "org.fetchbird.android.EXTRA_TARGET_URL"
+    }
+
+    private var sharedUrlState = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+        handleIncomingIntent(intent)
+
+        val app = application as FetchBirdApp
+        setContent {
+            val settingsState by app.settings.state.collectAsState()
+            LaunchedEffect(settingsState.darkThemeEnabled) {
+                val style = if (settingsState.darkThemeEnabled) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            FetchbirdTheme(darkTheme = settingsState.darkThemeEnabled) {
+                FetchbirdAppRoot(
+                    app = app,
+                    settingsState = settingsState,
+                    incomingSharedUrl = sharedUrlState.value,
+                    onConsumeSharedUrl = { sharedUrlState.value = null }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val directExtra = intent?.getStringExtra(EXTRA_TARGET_URL)
+        if (!directExtra.isNullOrBlank()) {
+            sharedUrlState.value = FormatUtils.extractFirstHttpUrl(directExtra) ?: directExtra.trim()
+            return
+        }
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val url = FormatUtils.extractFirstHttpUrl(shared)
+            if (!url.isNullOrBlank()) {
+                sharedUrlState.value = url
+            }
+        }
+    }
+}
+
+private val MainTabRoutes = listOf(
+    FetchbirdRoutes.DOWNLOADS_HOME,
+    FetchbirdRoutes.QUEUE_MANAGEMENT,
+    FetchbirdRoutes.ACTIVITY_HISTORY,
+    FetchbirdRoutes.SETTINGS
+)
+
+@Composable
+private fun FetchbirdAppRoot(
+    app: FetchBirdApp,
+    settingsState: AppSettingsState,
+    incomingSharedUrl: String?,
+    onConsumeSharedUrl: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val navController = rememberNavController()
+    val navBackStack by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStack?.destination?.route ?: FetchbirdRoutes.DOWNLOADS_HOME
+
+    val isOnline by app.networkMonitor.isConnected.collectAsState()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { MainTabRoutes.size })
+
+    var pendingAddUrl by remember { mutableStateOf<String?>(null) }
+    var clipboardUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
+            val extracted = FormatUtils.extractFirstHttpUrl(text)
+            if (!extracted.isNullOrBlank()) {
+                clipboardUrl = extracted
+            }
+        }
+    }
+
+    LaunchedEffect(incomingSharedUrl) {
+        if (!incomingSharedUrl.isNullOrBlank()) {
+            pendingAddUrl = incomingSharedUrl
+            onConsumeSharedUrl()
+            navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+        }
+    }
+
+    val safTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            SafManager.persistUriPermission(context, uri)
+            val display = SafManager.describeTreeUri(uri)
+            app.settings.update {
+                it.copy(defaultSafTreeUri = uri.toString(), defaultSafDisplayPath = display)
+            }
+        }
+    }
+
+    val isMainTab = currentRoute == FetchbirdRoutes.DOWNLOADS_HOME
+    val activeMainRoute = MainTabRoutes[pagerState.currentPage.coerceIn(0, MainTabRoutes.lastIndex)]
+
+    BackHandler(enabled = isMainTab && pagerState.currentPage != 0) {
+        scope.launch { pagerState.scrollToPage(0) }
+    }
+
+    val startDest = remember(settingsState.onboardingCompleted) {
+        if (settingsState.onboardingCompleted) {
+            FetchbirdRoutes.DOWNLOADS_HOME
+        } else {
+            FetchbirdRoutes.ONBOARDING_PERMISSIONS
+        }
+    }
+
+    val tabSubtitle = when (activeMainRoute) {
+        FetchbirdRoutes.DOWNLOADS_HOME -> "Downloads"
+        FetchbirdRoutes.QUEUE_MANAGEMENT -> "Queue"
+        FetchbirdRoutes.ACTIVITY_HISTORY -> "Activity"
+        FetchbirdRoutes.SETTINGS -> "Settings"
+        else -> "Engine"
+    }
+
+    Scaffold(
+        containerColor = FetchbirdTokens.Surface,
+        topBar = {
+            if (isMainTab) {
+                FetchbirdMainTopBar(
+                    subtitle = tabSubtitle,
+                    isOnline = isOnline,
+                    isDarkTheme = settingsState.darkThemeEnabled,
+                    onToggleTheme = {
+                        app.settings.update { it.copy(darkThemeEnabled = !it.darkThemeEnabled) }
+                    },
+                    onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
+                    onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+                    onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) }
+                )
+            }
+        },
+        bottomBar = {
+            if (isMainTab) {
+                FetchbirdBottomNavBar(
+                    currentRoute = activeMainRoute,
+                    onNavigate = { route ->
+                        val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
+                        if (pagerState.currentPage != idx) {
+                            scope.launch { pagerState.scrollToPage(idx) }
+                        }
+                    }
+                )
+            }
+        },
+        floatingActionButton = {
+            if (isMainTab && pagerState.currentPage == 0) {
+                FetchbirdAddFab(onClick = {
+                    pendingAddUrl = null
+                    navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                })
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (isMainTab) innerPadding else PaddingValues())
+        ) {
+            NavHost(
+                navController = navController,
+                startDestination = startDest,
+                enterTransition = { fadeIn(animationSpec = tween(110)) },
+                exitTransition = { fadeOut(animationSpec = tween(90)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(110)) },
+                popExitTransition = { fadeOut(animationSpec = tween(90)) }
+            ) {
+                composable(FetchbirdRoutes.DOWNLOADS_HOME) {
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = false,
+                        beyondViewportPageCount = 3,
+                        key = { it },
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        val isPageVisible = pagerState.currentPage == page
+                        when (page) {
+                            0 -> {
+                                val downloadsFlow = remember(isPageVisible) {
+                                    if (isPageVisible) app.transferEngine.downloadsState
+                                    else MutableStateFlow(app.transferEngine.downloadsState.value)
+                                }
+                                val downloads by downloadsFlow.collectAsState()
+                                val networkStatus by app.networkMonitor.status.collectAsState()
+                                val speedHistory by app.transferEngine.aggregateSpeedHistory.collectAsState()
+                                val peakSpeedBps by app.transferEngine.peakSpeedFlow.collectAsState()
+
+                                DownloadsHomeScreen(
+                                    downloads = downloads,
+                                    networkStatus = networkStatus,
+                                    speedHistory = speedHistory,
+                                    peakSpeedBps = peakSpeedBps,
+                                    clipboardUrl = clipboardUrl,
+                                    onCaptureClipboard = { url ->
+                                        pendingAddUrl = url
+                                        clipboardUrl = null
+                                        navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                                    },
+                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
+                                    onOpenConflict = { id -> navController.navigate(FetchbirdRoutes.storageConflict(id)) },
+                                    onPause = { id -> app.transferEngine.pauseDownload(id) },
+                                    onResume = { id -> app.transferEngine.resumeDownload(id) },
+                                    onCancel = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
+                                    onDelete = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
+                                    onAddClick = {
+                                        pendingAddUrl = null
+                                        navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                                    },
+                                    onBatchImportClick = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) }
+                                )
+                            }
+
+                            1 -> {
+                                val downloadsFlow = remember(isPageVisible) {
+                                    if (isPageVisible) app.transferEngine.downloadsState
+                                    else MutableStateFlow(app.transferEngine.downloadsState.value)
+                                }
+                                val downloads by downloadsFlow.collectAsState()
+                                QueueManagementScreen(
+                                    downloads = downloads,
+                                    settingsState = settingsState,
+                                    onToggleAutoSchedule = { v -> app.settings.update { it.copy(autoScheduleEnabled = v) } },
+                                    onChangeMaxConcurrent = { v -> app.settings.update { it.copy(maxConcurrentTasks = v) } },
+                                    onTogglePauseCellular = { v -> app.settings.update { it.copy(pauseQueueOnCellular = v) } },
+                                    onTogglePauseBatteryLow = { v -> app.settings.update { it.copy(pauseIfBatteryLow = v) } },
+                                    onPromotePriority = { id, p -> app.transferEngine.updatePriority(id, p) },
+                                    onPauseItem = { id -> app.transferEngine.pauseDownload(id) },
+                                    onResumeItem = { id -> app.transferEngine.resumeDownload(id) },
+                                    onRemoveItem = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
+                                    onStartQueue = { app.transferEngine.startQueue() },
+                                    onPauseAll = { app.transferEngine.pauseAllActive() },
+                                    onClearCompleted = { app.transferEngine.clearCompleted() },
+                                    onOpenScheduleRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) }
+                                )
+                            }
+
+                            2 -> {
+                                val downloadsFlow = remember(isPageVisible) {
+                                    if (isPageVisible) app.transferEngine.downloadsState
+                                    else MutableStateFlow(app.transferEngine.downloadsState.value)
+                                }
+                                val eventsFlow = remember(isPageVisible) {
+                                    if (isPageVisible) app.transferEngine.eventsState
+                                    else MutableStateFlow(app.transferEngine.eventsState.value)
+                                }
+                                val downloads by downloadsFlow.collectAsState()
+                                val events by eventsFlow.collectAsState()
+                                ActivityHistoryScreen(
+                                    downloads = downloads,
+                                    events = events,
+                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
+                                    onRetryItem = { id -> app.transferEngine.resumeDownload(id) },
+                                    onDeleteItem = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
+                                    onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+                                    onPurgeEvents = { app.transferEngine.purgeEvents() }
+                                )
+                            }
+
+                            else -> {
+                                SettingsScreen(
+                                    settingsState = settingsState,
+                                    rustEngineVersion = remember { app.transferEngine.getRustEngineVersion() },
+                                    onChangeThreadsPerTask = { v -> app.settings.update { it.copy(defaultThreadsPerTask = v) } },
+                                    onToggleDynamicRealloc = { v -> app.settings.update { it.copy(dynamicRangeReallocation = v) } },
+                                    onTogglePrealloc = { v -> app.settings.update { it.copy(preallocateDiskSpace = v) } },
+                                    onToggleWifiOnlyLarge = { v -> app.settings.update { it.copy(wifiOnlyLargeFiles = v) } },
+                                    onToggleDarkTheme = { v -> app.settings.update { it.copy(darkThemeEnabled = v) } },
+                                    onCycleSpeedLimit = {
+                                        val steps = listOf(0L, 1024L * 1024L, 5L * 1024L * 1024L, 10L * 1024L * 1024L, 25L * 1024L * 1024L)
+                                        val curIdx = steps.indexOf(settingsState.speedLimitBytesPerSec)
+                                        val nextLimit = steps[(curIdx + 1) % steps.size]
+                                        app.settings.update { it.copy(speedLimitBytesPerSec = nextLimit) }
+                                    },
+                                    onPickSafDirectory = { safTreeLauncher.launch(null) },
+                                    onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+                                    onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
+                                    onOpenBearerHeaders = { navController.navigate(FetchbirdRoutes.bearerHeaders("default")) },
+                                    onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+                                    onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) },
+                                    onUpdateExtractors = { app.transferEngine.updateSocialExtractors() }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                composable(FetchbirdRoutes.ADD_DOWNLOAD) {
+                    AddDownloadScreen(
+                        initialUrl = pendingAddUrl,
+                        settingsState = settingsState,
+                        onProbeUrl = { url -> app.transferEngine.probeUrl(url) },
+                        onPickSafDirectory = { safTreeLauncher.launch(null) },
+                        onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
+                        onOpenBrowserSniffer = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
+                        onOpenBearerHeaders = { host -> navController.navigate(FetchbirdRoutes.bearerHeaders(host)) },
+                        onSubmit = { url, name, workers, checksum, wifiOnly, startNow, probed ->
+                            scope.launch {
+                                app.transferEngine.enqueueDownload(
+                                    url = url,
+                                    customName = name,
+                                    workerCount = workers,
+                                    checksumExpected = checksum,
+                                    wifiOnly = wifiOnly,
+                                    startImmediately = startNow,
+                                    probed = probed
+                                )
+                            }
+                            navController.popBackStack()
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(FetchbirdRoutes.BATCH_IMPORT) {
+                    BatchImportScreen(
+                        settingsState = settingsState,
+                        onPickSafDirectory = { safTreeLauncher.launch(null) },
+                        onImportUrls = { urls, wifiOnly, startNow ->
+                            scope.launch {
+                                urls.forEach { u ->
+                                    app.transferEngine.enqueueDownload(
+                                        url = u,
+                                        wifiOnly = wifiOnly,
+                                        startImmediately = startNow
+                                    )
+                                }
+                            }
+                            navController.popBackStack(FetchbirdRoutes.DOWNLOADS_HOME, inclusive = false)
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = FetchbirdRoutes.DOWNLOAD_DETAIL,
+                    arguments = listOf(navArgument("downloadId") { type = NavType.StringType })
+                ) { entry ->
+                    val downloadId = entry.arguments?.getString("downloadId") ?: ""
+                    val item by app.transferEngine.observeDownload(downloadId).collectAsState(initial = null)
+                    val segments by app.transferEngine.observeSegments(downloadId).collectAsState(initial = emptyList())
+                    val telemetry by app.transferEngine.getTelemetryFor(downloadId).collectAsState(initial = LiveTaskTelemetry())
+
+                    DownloadDetailScreen(
+                        item = item,
+                        segments = segments,
+                        telemetry = telemetry,
+                        onBack = { navController.popBackStack() },
+                        onPause = { id -> app.transferEngine.pauseDownload(id) },
+                        onResume = { id -> app.transferEngine.resumeDownload(id) },
+                        onCancel = { id, del -> app.transferEngine.cancelDownload(id, del) },
+                        onOpenIntegrity = { id -> navController.navigate(FetchbirdRoutes.integrity(id)) },
+                        onOpenAuthVault = { host, id -> navController.navigate(FetchbirdRoutes.authVault(host, id)) },
+                        onOpenBearerHeaders = { host, id -> navController.navigate(FetchbirdRoutes.bearerHeaders(host, id)) },
+                        onOpenConflict = { id -> navController.navigate(FetchbirdRoutes.storageConflict(id)) }
+                    )
+                }
+
+                composable(FetchbirdRoutes.BROWSER_SNIFFER) {
+                    val sniffedMedia by app.transferEngine.sniffedMedia.collectAsState()
+                    BrowserSnifferScreen(
+                        sniffedItems = sniffedMedia,
+                        settingsState = settingsState,
+                        onRecordMedia = { m -> app.transferEngine.recordSniffedMedia(m) },
+                        onSendToEngine = { m ->
+                            scope.launch {
+                                app.transferEngine.enqueueDownload(
+                                    url = m.url,
+                                    customName = m.filename,
+                                    startImmediately = true
+                                )
+                            }
+                            navController.popBackStack(FetchbirdRoutes.DOWNLOADS_HOME, inclusive = false)
+                        },
+                        onSniffAll = { list ->
+                            scope.launch {
+                                list.forEach { m ->
+                                    app.transferEngine.enqueueDownload(url = m.url, customName = m.filename, startImmediately = true)
+                                }
+                            }
+                            navController.popBackStack(FetchbirdRoutes.DOWNLOADS_HOME, inclusive = false)
+                        },
+                        onUpdateSnifferPolicy = { p, d, s ->
+                            app.settings.update {
+                                it.copy(
+                                    snifferAutoDetectPlaylists = p,
+                                    snifferInterceptDirectFiles = d,
+                                    snifferStripCrossOriginReferer = s
+                                )
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = FetchbirdRoutes.AUTH_VAULT,
+                    arguments = listOf(
+                        navArgument("host") { type = NavType.StringType },
+                        navArgument("downloadId") { type = NavType.StringType }
+                    )
+                ) { entry ->
+                    val host = URLDecoder.decode(entry.arguments?.getString("host") ?: "default", "UTF-8")
+                    val downloadId = entry.arguments?.getString("downloadId") ?: "none"
+                    val cookies = remember(host, downloadId) { app.cookieStore.getAllCookies() }
+                    AuthVaultScreen(
+                        initialHost = host,
+                        downloadId = downloadId,
+                        cookies = cookies,
+                        onSaveCredential = { h, r, s, sec -> app.transferEngine.saveCredential(h, r, s, sec) },
+                        onAddCookie = { c -> app.transferEngine.addCookie(c) },
+                        onPurgeDomain = { h -> app.transferEngine.purgeDomainSecrets(h) },
+                        onResumeTransfer = { id -> app.transferEngine.resumeDownload(id) },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = FetchbirdRoutes.BEARER_HEADERS,
+                    arguments = listOf(
+                        navArgument("host") { type = NavType.StringType },
+                        navArgument("downloadId") { type = NavType.StringType }
+                    )
+                ) { entry ->
+                    val host = URLDecoder.decode(entry.arguments?.getString("host") ?: "default", "UTF-8")
+                    val downloadId = entry.arguments?.getString("downloadId") ?: "none"
+                    val customHeaders by app.transferEngine.customHeaders.collectAsState()
+                    BearerHeadersScreen(
+                        initialHost = host,
+                        downloadId = downloadId,
+                        customHeaders = customHeaders,
+                        decodeJwt = { tok -> app.transferEngine.decodeJwtSummary(tok) },
+                        onAddHeader = { h -> app.transferEngine.addCustomHeader(h) },
+                        onRemoveHeader = { id -> app.transferEngine.removeCustomHeader(id) },
+                        onTestProbe = { url, hdrs -> app.transferEngine.probeUrl(url, hdrs) },
+                        onApplyAndResume = { id -> app.transferEngine.resumeDownload(id) },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = FetchbirdRoutes.STORAGE_CONFLICT,
+                    arguments = listOf(navArgument("downloadId") { type = NavType.StringType })
+                ) { entry ->
+                    val downloadId = entry.arguments?.getString("downloadId") ?: ""
+                    val item by app.transferEngine.observeDownload(downloadId).collectAsState(initial = null)
+                    StorageConflictScreen(
+                        item = item,
+                        onResolve = { id, policy, tree ->
+                            scope.launch { app.transferEngine.resolveConflict(id, policy, tree) }
+                        },
+                        onDiscardCache = { id -> app.transferEngine.cancelDownload(id, deletePartial = true) },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(FetchbirdRoutes.ONBOARDING_PERMISSIONS) {
+                    OnboardingPermissionsScreen(
+                        settingsState = settingsState,
+                        onPickSafTree = { safTreeLauncher.launch(null) },
+                        onCompleteSetup = { wifiOnly, workers ->
+                            app.settings.update {
+                                it.copy(
+                                    onboardingCompleted = true,
+                                    wifiOnlyLargeFiles = wifiOnly,
+                                    defaultThreadsPerTask = workers
+                                )
+                            }
+                            navController.navigate(FetchbirdRoutes.DOWNLOADS_HOME) {
+                                popUpTo(FetchbirdRoutes.ONBOARDING_PERMISSIONS) { inclusive = true }
+                            }
+                        },
+                        onBack = {
+                            if (navController.previousBackStackEntry != null) {
+                                navController.popBackStack()
+                            } else {
+                                app.settings.update { it.copy(onboardingCompleted = true) }
+                                navController.navigate(FetchbirdRoutes.DOWNLOADS_HOME) {
+                                    popUpTo(FetchbirdRoutes.ONBOARDING_PERMISSIONS) { inclusive = true }
+                                }
+                            }
+                        }
+                    )
+                }
+
+                composable(FetchbirdRoutes.SCHEDULED_RULES) {
+                    ScheduledRulesScreen(
+                        initialRules = settingsState.scheduleRules,
+                        onSaveRules = { updated ->
+                            app.settings.update { it.copy(scheduleRules = updated) }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = FetchbirdRoutes.INTEGRITY_VERIFICATION,
+                    arguments = listOf(navArgument("downloadId") { type = NavType.StringType })
+                ) { entry ->
+                    val downloadId = entry.arguments?.getString("downloadId") ?: ""
+                    val item by app.transferEngine.observeDownload(downloadId).collectAsState(initial = null)
+                    val segments by app.transferEngine.observeSegments(downloadId).collectAsState(initial = emptyList())
+                    IntegrityVerificationScreen(
+                        item = item,
+                        segments = segments,
+                        settingsState = settingsState,
+                        onVerifyDigest = { id, algo, exp -> app.transferEngine.verifyIntegrity(id, algo, exp) },
+                        onRefetchSegment = { id, idx -> app.transferEngine.refetchCorruptedSegment(id, idx) },
+                        onUpdateCommitPolicies = { strictGate, autoSidecar ->
+                            app.settings.update {
+                                it.copy(strictSafCommitGate = strictGate, autoGenerateSha256Manifest = autoSidecar)
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(FetchbirdRoutes.DIAGNOSTICS_VIEWER) {
+                    val events by app.transferEngine.eventsState.collectAsState()
+                    val eventCount by app.transferEngine.eventCountState.collectAsState()
+                    DiagnosticsViewerScreen(
+                        events = events,
+                        totalCount = eventCount,
+                        settingsState = settingsState,
+                        onUpdateRedaction = { tok, ips, paths ->
+                            app.settings.update {
+                                it.copy(
+                                    redactBearerTokens = tok,
+                                    maskHostIpAndSignatures = ips,
+                                    anonymizeFilePaths = paths
+                                )
+                            }
+                        },
+                        onExportZip = { tok, ips, paths -> app.transferEngine.exportDiagnosticZip(tok, ips, paths) },
+                        onBuildRedactedJson = { tok, ips, paths -> app.transferEngine.buildRedactedEventsJson(tok, ips, paths) },
+                        onPurgeEvents = { app.transferEngine.purgeEvents() },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+        }
+    }
+}

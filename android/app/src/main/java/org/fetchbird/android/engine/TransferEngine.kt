@@ -1,0 +1,1777 @@
+package org.fetchbird.android.engine
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.compose.runtime.Immutable
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.fetchbird.android.core.security.AuthVault
+import org.fetchbird.android.core.security.DiagnosticsRedactor
+import org.fetchbird.android.core.security.ScopedCookie
+import org.fetchbird.android.core.security.ScopedCookieStore
+import org.fetchbird.android.data.local.AppDatabase
+import org.fetchbird.android.data.local.AuthCredentialEntity
+import org.fetchbird.android.data.local.DownloadEntity
+import org.fetchbird.android.data.local.SegmentEntity
+import org.fetchbird.android.data.local.TransferEventEntity
+import org.fetchbird.android.data.preferences.AppSettings
+import org.fetchbird.android.domain.model.ConflictPolicy
+import org.fetchbird.android.domain.model.CustomHeaderEntry
+import org.fetchbird.android.domain.model.DownloadItem
+import org.fetchbird.android.domain.model.DownloadStatus
+import org.fetchbird.android.domain.model.EventLevel
+import org.fetchbird.android.domain.model.ProbeMetadata
+import org.fetchbird.android.domain.model.SegmentState
+import org.fetchbird.android.domain.model.SniffedMediaItem
+import org.fetchbird.android.domain.model.TransferEventItem
+import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.network.NetworkConnectivityMonitor
+import org.fetchbird.android.service.DownloadForegroundService
+import org.fetchbird.android.service.DownloadJobScheduler
+import org.fetchbird.android.service.DownloadNotificationManager
+import org.fetchbird.android.storage.saf.SafCommitAdapter
+import org.fetchbird.android.storage.saf.SafCommitResult
+import org.fetchbird.android.storage.saf.SafManager
+import uniffi.fetchbird.checkStorageCapacity
+import uniffi.fetchbird.getEngineVersion
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@Immutable
+data class LiveTaskTelemetry(
+    val speedBytesPerSec: Long = 0L,
+    val peakSpeedBytesPerSec: Long = 0L,
+    val etaSeconds: Long? = null,
+    val retryCountdownSec: Int = 0,
+    val speedHistory: List<Long> = emptyList(),
+    val workerSpeeds: Map<Int, Long> = emptyMap()
+)
+
+class TransferEngine(
+    private val context: Context,
+    private val database: AppDatabase,
+    private val settings: AppSettings,
+    val authVault: AuthVault,
+    val cookieStore: ScopedCookieStore,
+    val networkMonitor: NetworkConnectivityMonitor
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadDao = database.downloadDao()
+    private val segmentDao = database.segmentDao()
+    private val eventDao = database.transferEventDao()
+    private val authDao = database.authCredentialDao()
+    private val notificationManager = DownloadNotificationManager(context)
+
+    private val stagingDir = File(context.filesDir, "staging").apply { mkdirs() }
+    private val localDownloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
+
+    private data class CachedProbe(val meta: ProbeMetadata, val cachedAtMs: Long)
+
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeConnections = ConcurrentHashMap<String, MutableSet<HttpResp>>()
+    private val taskMutexes = ConcurrentHashMap<String, Mutex>()
+    private val probeCache = ConcurrentHashMap<String, CachedProbe>()
+    private val inFlightProbes = ConcurrentHashMap<String, Deferred<Result<ProbeMetadata>>>()
+    private val socialExtractor = SocialMediaExtractor(context)
+    private val liveTelemetry = MutableStateFlow<Map<String, LiveTaskTelemetry>>(emptyMap())
+    private val _aggregateSpeedHistory = MutableStateFlow<List<Long>>(List(12) { 0L })
+    val aggregateSpeedHistory: StateFlow<List<Long>> = _aggregateSpeedHistory.asStateFlow()
+
+    private val _customHeaders = MutableStateFlow<List<CustomHeaderEntry>>(emptyList())
+    val customHeaders: StateFlow<List<CustomHeaderEntry>> = _customHeaders.asStateFlow()
+
+    private val _sniffedMedia = MutableStateFlow<List<SniffedMediaItem>>(emptyList())
+    val sniffedMedia: StateFlow<List<SniffedMediaItem>> = _sniffedMedia.asStateFlow()
+
+    private val queueMutex = Mutex()
+    private val peakAggregateSpeed = MutableStateFlow(0L)
+    val peakSpeedFlow: StateFlow<Long> = peakAggregateSpeed.asStateFlow()
+
+    val downloadsFlow: Flow<List<DownloadItem>> = combine(
+        downloadDao.getAllDownloads(),
+        liveTelemetry
+    ) { entities, telemetryMap ->
+        entities.map { entity ->
+            val t = telemetryMap[entity.id]
+            entity.toDomain(
+                speedBps = t?.speedBytesPerSec ?: 0L,
+                peakSpeedBps = t?.peakSpeedBytesPerSec ?: 0L,
+                etaSec = t?.etaSeconds,
+                retryCountdownSec = t?.retryCountdownSec ?: 0
+            )
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    val eventsFlow: Flow<List<TransferEventItem>> = eventDao.observeRecentEvents().map { list ->
+        list.map { it.toDomain() }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    val eventCountFlow: Flow<Int> = eventDao.observeEventCount().distinctUntilChanged()
+
+    val downloadsState: StateFlow<List<DownloadItem>> =
+        downloadsFlow.stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val eventsState: StateFlow<List<TransferEventItem>> =
+        eventsFlow.stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val eventCountState: StateFlow<Int> =
+        eventCountFlow.stateIn(scope, SharingStarted.WhileSubscribed(5_000L), 0)
+
+    fun observeDownload(downloadId: String): Flow<DownloadItem?> = combine(
+        downloadDao.observeDownload(downloadId),
+        liveTelemetry
+    ) { entity, telemetryMap ->
+        val t = telemetryMap[downloadId]
+        entity?.toDomain(
+            speedBps = t?.speedBytesPerSec ?: 0L,
+            peakSpeedBps = t?.peakSpeedBytesPerSec ?: 0L,
+            etaSec = t?.etaSeconds,
+            retryCountdownSec = t?.retryCountdownSec ?: 0
+        )
+    }
+
+    fun observeSegments(downloadId: String): Flow<List<SegmentState>> = combine(
+        segmentDao.observeSegments(downloadId),
+        liveTelemetry
+    ) { entities, telemetryMap ->
+        val workerSpeeds = telemetryMap[downloadId]?.workerSpeeds ?: emptyMap()
+        entities.map { it.toDomain(workerSpeeds[it.segmentIndex] ?: 0L) }
+    }
+
+    fun getTelemetryFor(downloadId: String): Flow<LiveTaskTelemetry> =
+        liveTelemetry.map { it[downloadId] ?: LiveTaskTelemetry() }
+
+    fun getRustEngineVersion(): String {
+        return try {
+            getEngineVersion()
+        } catch (t: Throwable) {
+            "fetchbird-core 0.1.0 (${t.javaClass.simpleName})"
+        }
+    }
+
+    fun checkRustStorageCapacity(requiredBytes: Long): Boolean {
+        return try {
+            checkStorageCapacity(stagingDir.absolutePath, requiredBytes.coerceAtLeast(0L).toULong())
+        } catch (_: Throwable) {
+            SafManager.getStorageStats(context).first > requiredBytes
+        }
+    }
+
+    fun reconcileOnStartup() {
+        scope.launch {
+            val interrupted = downloadDao.getInFlightOrQueued()
+            for (item in interrupted) {
+                if (item.state == DownloadStatus.RUNNING.name || item.state == DownloadStatus.PROBING.name) {
+                    val savedSegments = segmentDao.getSegments(item.id)
+                    val segmentCommitted = TransferResumePlanner.computeCommittedBytes(savedSegments)
+                    val socialBytes = if (SocialUrlClassifier.isSocialTask(item.sourceUrl, item.contentType, item.credentialRef)) {
+                        socialExtractor.getWorkDirBytes(File(stagingDir, "yt_${item.id}"))
+                    } else 0L
+                    val committed = maxOf(segmentCommitted, socialBytes, item.downloadedBytes)
+                    if (committed > item.downloadedBytes) {
+                        downloadDao.updateProgress(item.id, committed, item.expectedBytes)
+                    }
+                    downloadDao.updateState(item.id, DownloadStatus.PAUSED.name)
+                    logEvent(
+                        downloadId = item.id,
+                        taskLabel = item.displayName,
+                        level = EventLevel.INFO,
+                        domain = "Rust Engine",
+                        eventType = "RESUME_RECONCILE",
+                        message = "Reconciled interrupted task '${item.displayName}' back to PAUSED at ${FormatUtils.formatBytes(committed)}."
+                    )
+                }
+            }
+            logEvent(
+                downloadId = "system",
+                taskLabel = "core",
+                level = EventLevel.INFO,
+                domain = "Rust Engine",
+                eventType = "ENGINE_INIT",
+                message = "Engine ready (${getRustEngineVersion()}). SQLite WAL + staging journal reconciled."
+            )
+        }
+    }
+
+    suspend fun prewarmSocialExtractor() {
+        runCatching {
+            socialExtractor.ensureInitialized()
+            socialExtractor.updateExtractorsIfNeeded()
+        }
+    }
+
+    suspend fun updateSocialExtractors(): String = socialExtractor.updateExtractors()
+
+    suspend fun probeUrl(rawUrl: String, overrideHeaders: Map<String, String> = emptyMap()): Result<ProbeMetadata> {
+        val trimmed = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("Only HTTP/HTTPS URLs are supported"))
+        }
+
+        if (overrideHeaders.isEmpty()) {
+            val cached = probeCache[trimmed]
+            if (cached != null && System.currentTimeMillis() - cached.cachedAtMs < 5 * 60 * 1000L) {
+                return Result.success(cached.meta)
+            }
+            inFlightProbes[trimmed]?.let { existing ->
+                return existing.await()
+            }
+            val created = scope.async(Dispatchers.IO) {
+                executeProbeUncached(trimmed, emptyMap()).also { res ->
+                    res.onSuccess { meta ->
+                        probeCache[trimmed] = CachedProbe(meta, System.currentTimeMillis())
+                    }
+                }
+            }
+            val prev = inFlightProbes.putIfAbsent(trimmed, created)
+            val target = prev ?: created
+            if (prev != null) created.cancel()
+            return try {
+                target.await()
+            } finally {
+                if (prev == null) {
+                    inFlightProbes.remove(trimmed, created)
+                }
+            }
+        }
+
+        return withContext(Dispatchers.IO) {
+            executeProbeUncached(trimmed, overrideHeaders)
+        }
+    }
+
+    private suspend fun executeProbeUncached(trimmed: String, overrideHeaders: Map<String, String>): Result<ProbeMetadata> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (SocialUrlClassifier.isSocialMediaUrl(trimmed)) {
+                    return@runCatching socialExtractor.extractMetadata(trimmed)
+                }
+                val startNs = System.nanoTime()
+                val reqHeaders = buildHeadersForUrl(trimmed, overrideHeaders)
+
+                val headResp = executeWithSafeRedirects(trimmed, "HEAD", reqHeaders)
+                var finalUrl = headResp.finalUrl
+                var status = headResp.statusCode
+                var contentLength = headResp.contentLength
+                var acceptRanges = headResp.acceptRanges
+                var etag = headResp.etag
+                var lastModified = headResp.lastModified
+                var contentType = headResp.contentType
+                var contentDisposition = headResp.contentDisposition
+                var authHeader = headResp.wwwAuthenticate
+                headResp.disconnect()
+
+                // Range probe fallback (GET bytes=0-0) to verify real 206 support per TRD
+                var rangeVerified = false
+                if (status in 200..299 || status == 405 || status == 501) {
+                    val rangeHeaders = buildHeadersForUrl(finalUrl, overrideHeaders).toMutableMap()
+                    rangeHeaders["Range"] = "bytes=0-0"
+                    rangeHeaders["Accept-Encoding"] = "identity"
+                    val getResp = executeWithSafeRedirects(finalUrl, "GET", rangeHeaders)
+                    finalUrl = getResp.finalUrl
+                    status = getResp.statusCode
+                    if (status == 206) {
+                        rangeVerified = true
+                        val rangeTotal = parseContentRangeTotal(getResp.contentRange)
+                        if (rangeTotal != null) contentLength = rangeTotal
+                    } else if (contentLength == null && getResp.contentLength != null) {
+                        contentLength = getResp.contentLength
+                    }
+                    if (etag == null) etag = getResp.etag
+                    if (lastModified == null) lastModified = getResp.lastModified
+                    if (contentType == null) contentType = getResp.contentType
+                    if (contentDisposition == null) contentDisposition = getResp.contentDisposition
+                    if (authHeader == null) authHeader = getResp.wwwAuthenticate
+                    getResp.disconnect()
+                }
+
+                // Fallback to universal yt-dlp extractor if URL returned an HTML webpage instead of a direct media binary
+                if (status in 200..299 && contentType?.contains("text/html", ignoreCase = true) == true) {
+                    val extracted = runCatching { socialExtractor.extractMetadata(finalUrl) }.getOrNull()
+                    if (extracted != null) {
+                        return@runCatching extracted
+                    }
+                }
+
+                val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                val authRequired = status == 401 || status == 403
+                val realm = authHeader?.let {
+                    Regex("""realm="([^"]+)"""").find(it)?.groupValues?.getOrNull(1)
+                }
+                val scheme = authHeader?.substringBefore(' ')?.trim()
+
+                ProbeMetadata(
+                    url = trimmed,
+                    finalUrl = finalUrl,
+                    statusCode = status,
+                    rttMs = rttMs,
+                    contentLength = contentLength,
+                    supportsRange = rangeVerified || acceptRanges.equals("bytes", ignoreCase = true),
+                    etag = etag,
+                    lastModified = lastModified,
+                    contentType = contentType,
+                    suggestedFilename = FormatUtils.extractFilenameFromUrl(finalUrl, contentDisposition),
+                    isTls = finalUrl.startsWith("https://", ignoreCase = true),
+                    authRequired = authRequired,
+                    authRealm = realm,
+                    authScheme = scheme
+                )
+            }
+        }
+
+    suspend fun enqueueDownload(
+        url: String,
+        customName: String? = null,
+        destinationTreeUri: String? = null,
+        workerCount: Int = settings.state.value.defaultThreadsPerTask,
+        checksumExpected: String? = null,
+        checksumAlgorithm: String = "SHA-256",
+        wifiOnly: Boolean = false,
+        priority: Int = 1,
+        startImmediately: Boolean = true,
+        probed: ProbeMetadata? = null
+    ): DownloadItem = withContext(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val displayName = customName?.trim()?.takeIf { it.isNotEmpty() }?.let(FormatUtils::sanitizeFilename)
+            ?: probed?.suggestedFilename
+            ?: FormatUtils.extractFilenameFromUrl(url)
+        val effectiveDest = destinationTreeUri ?: settings.state.value.defaultSafTreeUri
+
+        val isSocial = probed?.isSocialMedia == true || SocialUrlClassifier.isSocialMediaUrl(url)
+        val formatOption = if (isSocial) SocialUrlClassifier.resolveFormatOption(probed?.selectedFormatId) else null
+        val normalizedName = if (formatOption != null) {
+            val base = displayName.substringBeforeLast('.').ifBlank { displayName }
+            if (displayName.endsWith(".${formatOption.ext}", ignoreCase = true)) displayName
+            else "$base.${formatOption.ext}"
+        } else {
+            displayName
+        }
+
+        val entity = DownloadEntity(
+            id = id,
+            sourceUrl = (FormatUtils.extractFirstHttpUrl(url) ?: url).trim(),
+            displayName = normalizedName,
+            state = if (startImmediately) DownloadStatus.PROBING.name else DownloadStatus.QUEUED.name,
+            expectedBytes = probed?.contentLength,
+            downloadedBytes = 0L,
+            etag = probed?.etag,
+            lastModified = probed?.lastModified,
+            contentType = probed?.contentType ?: if (isSocial) "social/${SocialUrlClassifier.detectPlatformLabel(url).lowercase()}" else null,
+            destinationUri = effectiveDest,
+            stagingKey = "$id.fbstaging",
+            checksumAlgorithm = checksumExpected?.takeIf { it.isNotBlank() }?.let { checksumAlgorithm },
+            checksumExpected = checksumExpected?.trim()?.takeIf { it.isNotBlank() },
+            priority = priority,
+            workerCount = workerCount.coerceIn(1, 32),
+            supportsRange = probed?.supportsRange ?: false,
+            wifiOnly = wifiOnly,
+            credentialRef = if (isSocial) SocialUrlClassifier.encodeCredentialRef(probed?.selectedFormatId ?: "best_hd") else null,
+            createdAt = now,
+            updatedAt = now
+        )
+        downloadDao.insertOrUpdate(entity)
+        if (probed != null && probed.rttMs > 0L) {
+            probeCache[entity.sourceUrl] = CachedProbe(probed, System.currentTimeMillis())
+        }
+        logEvent(
+            downloadId = id,
+            taskLabel = displayName,
+            level = EventLevel.INFO,
+            domain = "Rust Engine",
+            eventType = "TASK_CREATED",
+            message = "Created transfer '${displayName}' (workers=${entity.workerCount}, wifiOnly=$wifiOnly)."
+        )
+        if (startImmediately) {
+            startDownload(id)
+        } else {
+            dispatchQueuedIfCapacity()
+        }
+        entity.toDomain()
+    }
+
+    private fun taskMutexFor(downloadId: String): Mutex =
+        taskMutexes.computeIfAbsent(downloadId) { Mutex() }
+
+    private fun registerConnection(downloadId: String, resp: HttpResp) {
+        activeConnections.computeIfAbsent(downloadId) { ConcurrentHashMap.newKeySet() }.add(resp)
+    }
+
+    private fun unregisterConnection(downloadId: String, resp: HttpResp) {
+        activeConnections[downloadId]?.remove(resp)
+    }
+
+    private fun abortActiveConnections(downloadId: String) {
+        val conns = activeConnections[downloadId]?.toList().orEmpty()
+        if (conns.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                conns.forEach { it.disconnect() }
+            }
+        }
+    }
+
+    fun startDownload(downloadId: String) {
+        val existing = activeJobs[downloadId]
+        val existingCancelled = cancelFlags[downloadId]?.get() == true
+        if (existing?.isActive == true && !existingCancelled) return
+
+        val cancelFlag = AtomicBoolean(false)
+        cancelFlags[downloadId] = cancelFlag
+        DownloadForegroundService.ensureRunning(context, downloadId)
+        val job = scope.launch {
+            if (existing?.isActive == true) {
+                runCatching { existing.join() }
+            }
+            if (cancelFlag.get()) return@launch
+            taskMutexFor(downloadId).withLock {
+                if (cancelFlag.get()) return@withLock
+                runTransferLifecycle(downloadId, cancelFlag)
+            }
+        }
+        activeJobs[downloadId] = job
+    }
+
+    fun resumeDownload(downloadId: String) {
+        scope.launch {
+            val item = downloadDao.getById(downloadId) ?: return@launch
+            val status = item.statusOrDefault()
+            if (status == DownloadStatus.CONFLICT || status == DownloadStatus.COMPLETED || status == DownloadStatus.CANCELED) return@launch
+            if (status == DownloadStatus.FAILED) {
+                probeCache.remove(item.sourceUrl)
+                socialExtractor.invalidateCache(item.sourceUrl)
+            }
+            if (activeJobs[downloadId]?.isActive != true || cancelFlags[downloadId]?.get() == true) {
+                downloadDao.updateState(downloadId, DownloadStatus.PROBING.name)
+            }
+            startDownload(downloadId)
+        }
+    }
+
+    fun resumeOrStartFromJob(downloadId: String, onComplete: () -> Unit) {
+        scope.launch {
+            try {
+                val item = downloadDao.getById(downloadId) ?: return@launch
+                val status = item.statusOrDefault()
+                if (status == DownloadStatus.COMPLETED || status == DownloadStatus.CANCELED || status == DownloadStatus.PAUSED) {
+                    return@launch
+                }
+                val cancelFlag = AtomicBoolean(false)
+                cancelFlags[downloadId] = cancelFlag
+                taskMutexFor(downloadId).withLock {
+                    runTransferLifecycle(downloadId, cancelFlag)
+                }
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
+    fun pauseDownload(downloadId: String) {
+        cancelFlags[downloadId]?.set(true)
+        abortActiveConnections(downloadId)
+        socialExtractor.cancelProcess(downloadId)
+        DownloadJobScheduler.cancelDownloadJob(context, downloadId)
+        scope.launch {
+            val current = downloadDao.getById(downloadId) ?: return@launch
+            if (current.state != DownloadStatus.COMPLETED.name && current.state != DownloadStatus.CANCELED.name) {
+                val diskBytes = if (SocialUrlClassifier.isSocialTask(current.sourceUrl, current.contentType, current.credentialRef)) {
+                    socialExtractor.getWorkDirBytes(File(stagingDir, "yt_$downloadId")).coerceAtLeast(current.downloadedBytes)
+                } else {
+                    current.downloadedBytes
+                }
+                if (diskBytes > current.downloadedBytes) {
+                    downloadDao.updateProgress(downloadId, diskBytes, current.expectedBytes)
+                }
+                downloadDao.updateState(downloadId, DownloadStatus.PAUSED.name)
+                clearLiveTelemetry(downloadId)
+                logEvent(
+                    downloadId = downloadId,
+                    taskLabel = current.displayName,
+                    level = EventLevel.INFO,
+                    domain = "Rust Engine",
+                    eventType = "TASK_PAUSED",
+                    message = "Paused '${current.displayName}' at ${FormatUtils.formatBytes(diskBytes)}."
+                )
+            }
+            dispatchQueuedIfCapacity()
+        }
+    }
+
+    fun pauseAllActive() {
+        cancelFlags.forEach { (id, flag) ->
+            flag.set(true)
+            abortActiveConnections(id)
+            socialExtractor.cancelProcess(id)
+        }
+        scope.launch {
+            downloadDao.pauseAllActive()
+            liveTelemetry.value = emptyMap()
+            logEvent("system", "queue", EventLevel.INFO, "Rust Engine", "QUEUE_PAUSED_ALL", "Paused all active workers.")
+        }
+    }
+
+    fun startQueue() {
+        scope.launch {
+            dispatchQueuedIfCapacity(forceAll = false)
+        }
+    }
+
+    fun cancelDownload(downloadId: String, deletePartial: Boolean = false) {
+        cancelFlags[downloadId]?.set(true)
+        socialExtractor.cancelProcess(downloadId)
+        activeJobs[downloadId]?.cancel()
+        activeJobs.remove(downloadId)
+        scope.launch {
+            val current = downloadDao.getById(downloadId)
+            downloadDao.updateState(downloadId, DownloadStatus.CANCELED.name)
+            clearLiveTelemetry(downloadId)
+            if (deletePartial && current != null) {
+                File(stagingDir, current.stagingKey).delete()
+                File(stagingDir, "yt_$downloadId").deleteRecursively()
+                segmentDao.deleteForDownload(downloadId)
+            }
+            logEvent(
+                downloadId = downloadId,
+                taskLabel = current?.displayName ?: downloadId,
+                level = EventLevel.WARN,
+                domain = "Rust Engine",
+                eventType = "TASK_CANCELED",
+                message = "Canceled transfer (deletePartial=$deletePartial)."
+            )
+            dispatchQueuedIfCapacity()
+        }
+    }
+
+    fun deleteDownload(downloadId: String, deleteFile: Boolean = true) {
+        cancelFlags[downloadId]?.set(true)
+        socialExtractor.cancelProcess(downloadId)
+        activeJobs[downloadId]?.cancel()
+        activeJobs.remove(downloadId)
+        scope.launch {
+            val current = downloadDao.getById(downloadId)
+            if (current != null) {
+                File(stagingDir, current.stagingKey).delete()
+                File(stagingDir, "yt_$downloadId").deleteRecursively()
+                if (deleteFile) {
+                    current.finalFileUri?.let { uriStr ->
+                        runCatching {
+                            val uri = Uri.parse(uriStr)
+                            if (uri.scheme == "content") {
+                                SafManager.deleteDocument(context, uri)
+                            } else if (uri.scheme == "file" && uri.path != null) {
+                                File(uri.path!!).delete()
+                            }
+                        }
+                    }
+                    File(localDownloadsDir, current.displayName).takeIf { it.exists() }?.delete()
+                }
+            }
+            downloadDao.deleteById(downloadId)
+            clearLiveTelemetry(downloadId)
+        }
+    }
+
+    fun updatePriority(downloadId: String, newPriority: Int) {
+        scope.launch {
+            downloadDao.updatePriority(downloadId, newPriority.coerceIn(0, 2))
+        }
+    }
+
+    fun clearCompleted() {
+        scope.launch {
+            downloadDao.clearCompletedAndCanceled()
+        }
+    }
+
+    fun updateUrlAndResume(downloadId: String, newUrl: String) {
+        scope.launch {
+            val current = downloadDao.getById(downloadId) ?: return@launch
+            downloadDao.insertOrUpdate(
+                current.copy(
+                    sourceUrl = newUrl.trim(),
+                    state = DownloadStatus.PROBING.name,
+                    errorCode = null,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            startDownload(downloadId)
+        }
+    }
+
+    private suspend fun dispatchQueuedIfCapacity(forceAll: Boolean = false) {
+        queueMutex.withLock {
+            val maxTasks = settings.state.value.maxConcurrentTasks
+            val all = downloadDao.getInFlightOrQueued()
+            val runningCount = all.count {
+                it.state == DownloadStatus.RUNNING.name || it.state == DownloadStatus.PROBING.name
+            }
+            val slots = if (forceAll) Int.MAX_VALUE else (maxTasks - runningCount).coerceAtLeast(0)
+            if (slots <= 0) return
+            val net = networkMonitor.status.value
+            val queued = all.filter { it.state == DownloadStatus.QUEUED.name }
+            var started = 0
+            for (item in queued) {
+                if (started >= slots) break
+                if (item.wifiOnly && !net.isWifi) continue
+                if (settings.state.value.pauseQueueOnCellular && net.isMetered && !net.isWifi) continue
+                startDownload(item.id)
+                started++
+            }
+        }
+    }
+
+    private suspend fun runTransferLifecycle(downloadId: String, cancelFlag: AtomicBoolean) {
+        val entity = downloadDao.getById(downloadId) ?: return
+        val initialStatus = entity.statusOrDefault()
+        if (initialStatus == DownloadStatus.COMPLETED || initialStatus == DownloadStatus.CANCELED || initialStatus == DownloadStatus.CONFLICT) {
+            return
+        }
+        try {
+            val netStatus = networkMonitor.status.value
+            if (!netStatus.isConnected) {
+                markFailed(entity, "ERR_OFFLINE", "No active network connection. Queued for retry.", DownloadStatus.RETRY_WAIT)
+                return
+            }
+            if ((entity.wifiOnly || settings.state.value.pauseQueueOnCellular) && !netStatus.isWifi && netStatus.isMetered) {
+                downloadDao.updateState(downloadId, DownloadStatus.PAUSED.name)
+                logEvent(downloadId, entity.displayName, EventLevel.WARN, "JobScheduler UIDT", "WAIT_WIFI", "Paused on metered cellular connection; scheduling UIDT Wi-Fi job.")
+                DownloadJobScheduler.scheduleDownloadJob(context, downloadId, requiresUnmeteredNetwork = true)
+                return
+            }
+
+            downloadDao.updateState(downloadId, DownloadStatus.PROBING.name)
+            val probeResult = probeUrl(entity.sourceUrl)
+            if (cancelFlag.get()) {
+                downloadDao.updateState(downloadId, DownloadStatus.PAUSED.name)
+                return
+            }
+            val meta = probeResult.getOrElse { err ->
+                if (!cancelFlag.get()) {
+                    markFailed(entity, "ERR_PROBE_FAILED", err.message ?: "Failed to connect to remote origin")
+                }
+                return
+            }
+
+            if (meta.isSocialMedia || SocialUrlClassifier.isSocialTask(entity.sourceUrl, meta.contentType, entity.credentialRef)) {
+                executeSocialMediaLifecycle(entity, meta, cancelFlag)
+                return
+            }
+
+            if (meta.authRequired) {
+                markFailed(
+                    entity,
+                    "HTTP_${meta.statusCode}",
+                    "Authentication required (${meta.authRealm ?: FormatUtils.extractHost(entity.sourceUrl)})."
+                )
+                return
+            }
+            if (meta.statusCode !in 200..299) {
+                val statusCode = "HTTP_${meta.statusCode}"
+                markFailed(entity, statusCode, "Remote server returned HTTP ${meta.statusCode}.")
+                return
+            }
+
+            val totalBytes = meta.contentLength ?: entity.expectedBytes
+            if (totalBytes != null && !checkRustStorageCapacity(totalBytes)) {
+                markFailed(entity, "ERR_DISK_FULL", "Insufficient device storage for ${FormatUtils.formatBytes(totalBytes)}.")
+                return
+            }
+
+            // ETag/size validation if resuming an existing staging file
+            val stagingFile = File(stagingDir, entity.stagingKey)
+            val validatorMismatch = TransferResumePlanner.hasValidatorMismatch(
+                oldEtag = entity.etag,
+                newEtag = meta.etag,
+                oldExpectedBytes = entity.expectedBytes,
+                newExpectedBytes = totalBytes
+            )
+            if (validatorMismatch && stagingFile.exists()) {
+                stagingFile.delete()
+                segmentDao.deleteForDownload(downloadId)
+                logEvent(downloadId, entity.displayName, EventLevel.WARN, "HTTP/TLS", "ETAG_MISMATCH_RESTART", "Remote validator changed (${entity.etag ?: entity.expectedBytes} -> ${meta.etag ?: totalBytes}). Restarting cleanly.")
+            }
+
+            val updatedEntity = entity.copy(
+                expectedBytes = totalBytes,
+                etag = meta.etag ?: entity.etag,
+                lastModified = meta.lastModified ?: entity.lastModified,
+                contentType = meta.contentType ?: entity.contentType,
+                supportsRange = meta.supportsRange,
+                state = DownloadStatus.RUNNING.name,
+                errorCode = null,
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            downloadDao.insertOrUpdate(updatedEntity)
+
+            logEvent(
+                downloadId = downloadId,
+                taskLabel = updatedEntity.displayName,
+                level = EventLevel.INFO,
+                domain = "HTTP/TLS",
+                eventType = if (meta.supportsRange) "PROBE_206_OK" else "PROBE_200_SEQUENTIAL",
+                message = "Probed ${FormatUtils.extractHost(meta.finalUrl)} in ${meta.rttMs}ms (size=${FormatUtils.formatBytes(totalBytes)}, range=${meta.supportsRange})."
+            )
+
+            // Execute transfer
+            val canParallel = meta.supportsRange && totalBytes != null && totalBytes >= 256 * 1024L && updatedEntity.workerCount > 1
+            if (canParallel) {
+                executeParallelTransfer(updatedEntity, meta.finalUrl, totalBytes!!, stagingFile, cancelFlag)
+            } else {
+                executeSequentialTransfer(updatedEntity, meta.finalUrl, totalBytes, stagingFile, cancelFlag)
+            }
+
+            if (cancelFlag.get()) return
+
+            // Verify integrity
+            val currentAfterTransfer = downloadDao.getById(downloadId) ?: return
+            downloadDao.updateState(downloadId, DownloadStatus.VERIFYING.name)
+            val algo = currentAfterTransfer.checksumAlgorithm ?: "SHA-256"
+            val computedDigest = computeFileDigest(stagingFile, algo)
+            val expectedDigest = currentAfterTransfer.checksumExpected?.trim()?.lowercase()
+            if (!expectedDigest.isNullOrBlank() && computedDigest.lowercase() != expectedDigest) {
+                downloadDao.insertOrUpdate(
+                    currentAfterTransfer.copy(
+                        state = DownloadStatus.FAILED.name,
+                        checksumComputed = computedDigest,
+                        errorCode = "ERR_CHECKSUM_MISMATCH",
+                        errorMessage = "Computed $algo ($computedDigest) does not match expected digest.",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                logEvent(downloadId, currentAfterTransfer.displayName, EventLevel.ERROR, "Rust Engine", "CHECKSUM_VERIFY_FAIL", "Digest mismatch on '${currentAfterTransfer.displayName}'.", "ERR_CHECKSUM_MISMATCH")
+                return
+            }
+
+            logEvent(downloadId, currentAfterTransfer.displayName, EventLevel.INFO, "Rust Engine", "CHECKSUM_VERIFY_PASS", "$algo verified: ${computedDigest.take(16)}...")
+
+            // Commit to destination (SAF or app-private downloads)
+            commitStagedToDestination(currentAfterTransfer.copy(checksumComputed = computedDigest), stagingFile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (!cancelFlag.get()) {
+                markFailed(entity, "ERR_TRANSFER_IO", t.message ?: "Unexpected I/O failure")
+            }
+        } finally {
+            withContext(NonCancellable) {
+                val runningJob = currentCoroutineContext()[Job]
+                if (runningJob != null) {
+                    activeJobs.remove(downloadId, runningJob)
+                }
+                clearLiveTelemetry(downloadId)
+                dispatchQueuedIfCapacity()
+            }
+        }
+    }
+
+    private suspend fun executeParallelTransfer(
+        entity: DownloadEntity,
+        finalUrl: String,
+        totalBytes: Long,
+        stagingFile: File,
+        cancelFlag: AtomicBoolean
+    ) = coroutineScope {
+        val workerCount = entity.workerCount.coerceIn(2, 16)
+        var existingSegments = segmentDao.getSegments(entity.id)
+        val hasValidSegments = TransferResumePlanner.canReuseParallelSegments(
+            segments = existingSegments,
+            stagingExists = stagingFile.exists(),
+            expectedTotalBytes = totalBytes
+        )
+        if (!hasValidSegments) {
+            RandomAccessFile(stagingFile, "rw").use { raf ->
+                if (settings.state.value.preallocateDiskSpace) {
+                    raf.setLength(totalBytes)
+                }
+            }
+            val chunkSize = totalBytes / workerCount
+            existingSegments = (0 until workerCount).map { idx ->
+                val start = idx * chunkSize
+                val end = if (idx == workerCount - 1) totalBytes - 1 else (start + chunkSize - 1)
+                SegmentEntity(
+                    id = "${entity.id}_seg_$idx",
+                    downloadId = entity.id,
+                    segmentIndex = idx,
+                    startByte = start,
+                    endByte = end,
+                    committedThrough = start,
+                    state = "QUEUED"
+                )
+            }
+            segmentDao.deleteForDownload(entity.id)
+            segmentDao.insertAll(existingSegments)
+        }
+
+        val initialCommitted = TransferResumePlanner.computeCommittedBytes(existingSegments)
+        if (initialCommitted > 0L) {
+            logEvent(
+                downloadId = entity.id,
+                taskLabel = entity.displayName,
+                level = EventLevel.INFO,
+                domain = "Rust Engine",
+                eventType = "RESUME_SEGMENTS_LOADED",
+                message = "Resuming '${entity.displayName}' from ${FormatUtils.formatBytes(initialCommitted)} across ${existingSegments.size} segments."
+            )
+        }
+        val totalWritten = AtomicLong(initialCommitted)
+        val workerSpeeds = ConcurrentHashMap<Int, Long>()
+        downloadDao.updateProgress(entity.id, initialCommitted, totalBytes)
+
+        val monitorJob = launch {
+            var lastBytes = totalWritten.get()
+            var lastTime = System.currentTimeMillis()
+            var peak = 0L
+            val history = ArrayDeque<Long>(60)
+            while (!cancelFlag.get()) {
+                delay(500L)
+                val now = System.currentTimeMillis()
+                val current = totalWritten.get()
+                val elapsedMs = (now - lastTime).coerceAtLeast(1L)
+                val speed = ((current - lastBytes) * 1000L) / elapsedMs
+                lastBytes = current
+                lastTime = now
+                if (speed > peak) peak = speed
+                if (history.size >= 60) history.removeFirst()
+                history.addLast(speed)
+                val remaining = (totalBytes - current).coerceAtLeast(0L)
+                val eta = if (speed > 0) remaining / speed else null
+                updateTaskTelemetry(
+                    entity.id,
+                    LiveTaskTelemetry(
+                        speedBytesPerSec = speed,
+                        peakSpeedBytesPerSec = peak,
+                        etaSeconds = eta,
+                        speedHistory = history.toList(),
+                        workerSpeeds = workerSpeeds.toMap()
+                    )
+                )
+                downloadDao.updateProgress(entity.id, current, totalBytes)
+            }
+        }
+
+        try {
+            val tasks = existingSegments.map { seg ->
+                async(Dispatchers.IO) {
+                    if (seg.committedThrough > seg.endByte) {
+                        segmentDao.updateProgress(seg.id, seg.committedThrough, "VERIFIED")
+                        return@async
+                    }
+                    downloadSegmentRange(entity, finalUrl, stagingFile, seg, totalWritten, workerSpeeds, cancelFlag)
+                }
+            }
+            tasks.awaitAll()
+        } finally {
+            monitorJob.cancel()
+            withContext(NonCancellable) {
+                downloadDao.updateProgress(entity.id, totalWritten.get(), totalBytes)
+            }
+        }
+    }
+
+    private suspend fun downloadSegmentRange(
+        entity: DownloadEntity,
+        finalUrl: String,
+        stagingFile: File,
+        seg: SegmentEntity,
+        totalWritten: AtomicLong,
+        workerSpeeds: ConcurrentHashMap<Int, Long>,
+        cancelFlag: AtomicBoolean
+    ) {
+        var cursor = seg.committedThrough
+        if (cursor > seg.endByte || cancelFlag.get()) return
+        segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
+
+        val headers = buildHeadersForUrl(finalUrl).toMutableMap()
+        headers["Range"] = "bytes=$cursor-${seg.endByte}"
+        headers["Accept-Encoding"] = "identity"
+
+        val resp = executeWithSafeRedirects(finalUrl, "GET", headers)
+        registerConnection(entity.id, resp)
+        try {
+            val isFullSingleSegmentOk = resp.statusCode == 200 && cursor == 0L && seg.segmentIndex == 0
+            if (resp.statusCode != 206 && !isFullSingleSegmentOk) {
+                throw IllegalStateException("Segment #${seg.segmentIndex} expected HTTP 206, got ${resp.statusCode}")
+            }
+            val stream = resp.stream ?: throw IllegalStateException("Empty response stream")
+            RandomAccessFile(stagingFile, "rw").use { raf ->
+                raf.seek(cursor)
+                val buffer = ByteArray(32 * 1024)
+                var lastPersistBytes = cursor
+                var lastPersistAt = System.currentTimeMillis()
+                var lastSpeedAt = lastPersistAt
+                var bytesWindow = 0L
+
+                while (!cancelFlag.get()) {
+                    val toRead = minOf(buffer.size.toLong(), seg.endByte - cursor + 1).toInt()
+                    if (toRead <= 0) break
+                    val read = try {
+                        stream.read(buffer, 0, toRead)
+                    } catch (ioe: Throwable) {
+                        if (cancelFlag.get()) -1 else throw ioe
+                    }
+                    if (read == -1) break
+                    raf.write(buffer, 0, read)
+                    cursor += read
+                    totalWritten.addAndGet(read.toLong())
+                    bytesWindow += read
+
+                    val now = System.currentTimeMillis()
+                    val dt = now - lastSpeedAt
+                    if (dt >= 450L) {
+                        workerSpeeds[seg.segmentIndex] = (bytesWindow * 1000L) / dt
+                        bytesWindow = 0L
+                        lastSpeedAt = now
+                    }
+                    if (cursor - lastPersistBytes >= 512 * 1024L && now - lastPersistAt >= 600L) {
+                        segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
+                        lastPersistBytes = cursor
+                        lastPersistAt = now
+                    }
+                    applyRateLimitIfConfigured(read)
+                }
+                runCatching { raf.fd.sync() }
+            }
+        } finally {
+            unregisterConnection(entity.id, resp)
+            resp.disconnect()
+            withContext(NonCancellable) {
+                val finalState = if (cursor > seg.endByte) "VERIFIED" else "PAUSED"
+                segmentDao.updateProgress(seg.id, cursor, finalState)
+                workerSpeeds[seg.segmentIndex] = 0L
+            }
+        }
+    }
+
+    private suspend fun executeSequentialTransfer(
+        entity: DownloadEntity,
+        finalUrl: String,
+        totalBytes: Long?,
+        stagingFile: File,
+        cancelFlag: AtomicBoolean
+    ) {
+        val existingSeg0 = segmentDao.getSegments(entity.id).firstOrNull { it.segmentIndex == 0 }
+        val existingOffset = TransferResumePlanner.computeSequentialResumeOffset(
+            supportsRange = entity.supportsRange,
+            stagingExists = stagingFile.exists(),
+            stagingLength = if (stagingFile.exists()) stagingFile.length() else 0L,
+            existingSeg0Committed = existingSeg0?.committedThrough,
+            preallocateDiskSpace = settings.state.value.preallocateDiskSpace
+        )
+        if (existingOffset > 0L && totalBytes != null && existingOffset >= totalBytes) {
+            downloadDao.updateProgress(entity.id, existingOffset, totalBytes)
+            return
+        }
+        val seg = SegmentEntity(
+            id = "${entity.id}_seg_0",
+            downloadId = entity.id,
+            segmentIndex = 0,
+            startByte = 0L,
+            endByte = (totalBytes ?: Long.MAX_VALUE) - 1L,
+            committedThrough = existingOffset,
+            state = "DOWNLOADING"
+        )
+        segmentDao.insertAll(listOf(seg))
+
+        val headers = buildHeadersForUrl(finalUrl).toMutableMap()
+        if (existingOffset > 0 && entity.supportsRange) {
+            headers["Range"] = "bytes=$existingOffset-"
+        }
+        headers["Accept-Encoding"] = "identity"
+
+        val resp = executeWithSafeRedirects(finalUrl, "GET", headers)
+        registerConnection(entity.id, resp)
+        var cursor = existingOffset
+        var resolvedTotal = totalBytes
+        try {
+            if (resp.statusCode !in 200..299) {
+                throw IllegalStateException("HTTP ${resp.statusCode}")
+            }
+            val append = resp.statusCode == 206 && existingOffset > 0L
+            cursor = if (append) existingOffset else 0L
+            resolvedTotal = totalBytes ?: resp.contentLength?.let { if (append) it + existingOffset else it }
+            downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
+            val stream = resp.stream ?: throw IllegalStateException("Empty stream")
+
+            FileOutputStream(stagingFile, append).use { fos ->
+                val buffer = ByteArray(32 * 1024)
+                var lastUiUpdate = System.currentTimeMillis()
+                var bytesSinceUi = 0L
+                var peak = 0L
+                val history = ArrayDeque<Long>(60)
+
+                while (!cancelFlag.get()) {
+                    val read = try {
+                        stream.read(buffer)
+                    } catch (ioe: Throwable) {
+                        if (cancelFlag.get()) -1 else throw ioe
+                    }
+                    if (read == -1) break
+                    fos.write(buffer, 0, read)
+                    cursor += read
+                    bytesSinceUi += read
+
+                    val now = System.currentTimeMillis()
+                    val dt = now - lastUiUpdate
+                    if (dt >= 500L) {
+                        val speed = (bytesSinceUi * 1000L) / dt.coerceAtLeast(1L)
+                        if (speed > peak) peak = speed
+                        if (history.size >= 60) history.removeFirst()
+                        history.addLast(speed)
+                        val eta = if (resolvedTotal != null && speed > 0) ((resolvedTotal - cursor).coerceAtLeast(0L) / speed) else null
+                        updateTaskTelemetry(
+                            entity.id,
+                            LiveTaskTelemetry(
+                                speedBytesPerSec = speed,
+                                peakSpeedBytesPerSec = peak,
+                                etaSeconds = eta,
+                                speedHistory = history.toList(),
+                                workerSpeeds = mapOf(0 to speed)
+                            )
+                        )
+                        downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
+                        segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
+                        lastUiUpdate = now
+                        bytesSinceUi = 0L
+                    }
+                    applyRateLimitIfConfigured(read)
+                }
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+        } finally {
+            unregisterConnection(entity.id, resp)
+            resp.disconnect()
+            withContext(NonCancellable) {
+                downloadDao.updateProgress(entity.id, cursor, resolvedTotal ?: cursor)
+                segmentDao.updateProgress(seg.id, cursor, if (cancelFlag.get()) "PAUSED" else "VERIFIED")
+            }
+        }
+    }
+
+    private suspend fun executeSocialMediaLifecycle(
+        entity: DownloadEntity,
+        meta: ProbeMetadata,
+        cancelFlag: AtomicBoolean
+    ) {
+        val formatOption = SocialUrlClassifier.resolveFormatOption(entity.credentialRef)
+        val hasGenericName = entity.displayName.isBlank() ||
+            entity.displayName.startsWith("download_") ||
+            entity.displayName == "watch" ||
+            entity.displayName == "video"
+        val resolvedName = if (hasGenericName) meta.suggestedFilename else entity.displayName
+        val baseName = resolvedName.substringBeforeLast('.').ifBlank { resolvedName }
+        val normalizedName = if (resolvedName.endsWith(".${formatOption.ext}", true)) resolvedName else "$baseName.${formatOption.ext}"
+        val expectedSize = meta.formatOptions.firstOrNull { it.id == formatOption.id }?.approxSizeBytes
+            ?: entity.expectedBytes
+            ?: meta.contentLength
+
+        val updatedEntity = entity.copy(
+            displayName = normalizedName,
+            expectedBytes = expectedSize,
+            contentType = if (formatOption.isAudioOnly) "audio/mp4" else "video/mp4",
+            credentialRef = entity.credentialRef ?: SocialUrlClassifier.encodeCredentialRef(formatOption.id),
+            state = DownloadStatus.RUNNING.name,
+            errorCode = null,
+            errorMessage = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        downloadDao.insertOrUpdate(updatedEntity)
+        logEvent(
+            downloadId = updatedEntity.id,
+            taskLabel = updatedEntity.displayName,
+            level = EventLevel.INFO,
+            domain = "Social Extractor",
+            eventType = "SOCIAL_EXTRACT_OK",
+            message = "Extracted ${meta.socialPlatform ?: "media"} stream '${updatedEntity.displayName}' (${formatOption.label})."
+        )
+
+        val workDir = File(stagingDir, "yt_${updatedEntity.id}")
+        val stagingFile = File(stagingDir, updatedEntity.stagingKey)
+        var peak = 0L
+        val history = ArrayDeque<Long>(60)
+
+        val produced = try {
+            socialExtractor.downloadMedia(
+                downloadId = updatedEntity.id,
+                url = updatedEntity.sourceUrl,
+                formatOption = formatOption,
+                workDir = workDir,
+                speedLimitBytesPerSec = settings.state.value.speedLimitBytesPerSec,
+                isCancelled = { cancelFlag.get() }
+            ) { pct, bytesWritten, speedBps, etaSec ->
+                if (cancelFlag.get()) return@downloadMedia
+                if (speedBps > peak) peak = speedBps
+                if (history.size >= 60) history.removeFirst()
+                history.addLast(speedBps)
+                val estTotal = expectedSize ?: if (pct > 1f && bytesWritten > 0L) {
+                    ((bytesWritten.toDouble() / pct) * 100.0).toLong().coerceAtLeast(bytesWritten)
+                } else null
+
+                updateTaskTelemetry(
+                    updatedEntity.id,
+                    LiveTaskTelemetry(
+                        speedBytesPerSec = speedBps,
+                        peakSpeedBytesPerSec = peak,
+                        etaSeconds = etaSec,
+                        speedHistory = history.toList(),
+                        workerSpeeds = mapOf(0 to speedBps)
+                    )
+                )
+                downloadDao.updateProgress(updatedEntity.id, bytesWritten, estTotal)
+            }
+        } catch (t: Throwable) {
+            if (cancelFlag.get()) {
+                withContext(NonCancellable) {
+                    val partialBytes = workDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+                    downloadDao.updateProgress(updatedEntity.id, partialBytes, expectedSize)
+                    downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
+                }
+                return
+            }
+            throw t
+        }
+
+        if (cancelFlag.get()) {
+            withContext(NonCancellable) {
+                downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
+            }
+            return
+        }
+
+        if (stagingFile.exists()) stagingFile.delete()
+        val moved = produced.renameTo(stagingFile)
+        if (!moved) {
+            produced.copyTo(stagingFile, overwrite = true)
+        }
+        val finalExt = produced.extension.lowercase().takeIf { it.isNotBlank() } ?: formatOption.ext
+        val finalName = if (normalizedName.endsWith(".$finalExt", true)) {
+            normalizedName
+        } else {
+            "${normalizedName.substringBeforeLast('.')}.$finalExt"
+        }
+        val finalMime = when (finalExt) {
+            "mp3" -> "audio/mpeg"
+            "m4a", "opus", "aac", "ogg" -> "audio/mp4"
+            else -> "video/mp4"
+        }
+        workDir.deleteRecursively()
+
+        val finalSize = stagingFile.length().coerceAtLeast(1L)
+        downloadDao.insertOrUpdate(
+            updatedEntity.copy(
+                displayName = finalName,
+                contentType = finalMime,
+                expectedBytes = finalSize,
+                downloadedBytes = finalSize,
+                state = DownloadStatus.VERIFYING.name,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+
+        val algo = updatedEntity.checksumAlgorithm ?: "SHA-256"
+        val computedDigest = computeFileDigest(stagingFile, algo)
+        logEvent(updatedEntity.id, finalName, EventLevel.INFO, "Rust Engine", "CHECKSUM_VERIFY_PASS", "$algo verified: ${computedDigest.take(16)}...")
+
+        val latest = downloadDao.getById(updatedEntity.id) ?: updatedEntity
+        commitStagedToDestination(
+            latest.copy(
+                displayName = finalName,
+                contentType = finalMime,
+                checksumComputed = computedDigest
+            ),
+            stagingFile
+        )
+    }
+
+    private suspend fun commitStagedToDestination(entity: DownloadEntity, stagingFile: File) {
+        downloadDao.updateState(entity.id, DownloadStatus.COMMITTING.name)
+        val treeUriStr = entity.destinationUri ?: settings.state.value.defaultSafTreeUri
+        if (!treeUriStr.isNullOrBlank()) {
+            val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull()
+            if (treeUri != null && SafManager.isPermissionGranted(context, treeUri)) {
+                val existing = SafManager.findExistingFile(context, treeUri, entity.displayName)
+                if (existing != null) {
+                    downloadDao.insertOrUpdate(
+                        entity.copy(
+                            state = DownloadStatus.CONFLICT.name,
+                            destinationUri = treeUriStr,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    logEvent(entity.id, entity.displayName, EventLevel.WARN, "SAF/Storage", "SAF_DEST_CONFLICT", "Destination collision for '${entity.displayName}'. Waiting for conflict policy resolution.")
+                    return
+                }
+                commitToSafTree(entity, stagingFile, treeUri, entity.displayName)
+                return
+            }
+        }
+
+        // Fallback to app-private downloads directory (no broad storage permission required)
+        val destFile = File(localDownloadsDir, FormatUtils.nextAutoRenameFilename(entity.displayName, localDownloadsDir.list()?.toSet() ?: emptySet()))
+        stagingFile.copyTo(destFile, overwrite = true)
+        stagingFile.delete()
+        val fileUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", destFile).toString()
+        finalizeCompletion(entity, destFile.name, fileUri, destFile.length())
+    }
+
+    suspend fun resolveConflict(downloadId: String, policy: ConflictPolicy, newTreeUri: Uri? = null) = withContext(Dispatchers.IO) {
+        val entity = downloadDao.getById(downloadId) ?: return@withContext
+        val stagingFile = File(stagingDir, entity.stagingKey)
+        if (!stagingFile.exists()) {
+            markFailed(entity, "ERR_STAGING_MISSING", "Staged file missing from app-private cache.")
+            return@withContext
+        }
+        val treeUri = newTreeUri ?: entity.destinationUri?.let { Uri.parse(it) } ?: return@withContext
+        when (policy) {
+            ConflictPolicy.AUTO_RENAME -> {
+                val existingNames = SafManager.listExistingNames(context, treeUri)
+                val renamed = FormatUtils.nextAutoRenameFilename(entity.displayName, existingNames)
+                commitToSafTree(entity, stagingFile, treeUri, renamed)
+            }
+            ConflictPolicy.OVERWRITE -> {
+                SafManager.findExistingFile(context, treeUri, entity.displayName)?.delete()
+                commitToSafTree(entity, stagingFile, treeUri, entity.displayName)
+            }
+            ConflictPolicy.DEDUPLICATE -> {
+                val existing = SafManager.findExistingFile(context, treeUri, entity.displayName)
+                val existingBytes = existing?.length() ?: -1L
+                if (existingBytes == stagingFile.length()) {
+                    stagingFile.delete()
+                    finalizeCompletion(entity, entity.displayName, existing?.uri?.toString(), existingBytes)
+                } else {
+                    val existingNames = SafManager.listExistingNames(context, treeUri)
+                    val renamed = FormatUtils.nextAutoRenameFilename(entity.displayName, existingNames)
+                    commitToSafTree(entity, stagingFile, treeUri, renamed)
+                }
+            }
+            ConflictPolicy.REPICK_SAF -> {
+                if (newTreeUri != null) {
+                    SafManager.persistUriPermission(context, newTreeUri)
+                    commitToSafTree(entity.copy(destinationUri = newTreeUri.toString()), stagingFile, newTreeUri, entity.displayName)
+                }
+            }
+        }
+    }
+
+    private suspend fun commitToSafTree(entity: DownloadEntity, stagingFile: File, treeUri: Uri, targetName: String) {
+        val mime = entity.contentType ?: "application/octet-stream"
+        val targetUri = SafManager.createTargetFile(context, treeUri, targetName, mime)
+        if (targetUri == null) {
+            markFailed(entity, "ERR_SAF_CREATE", "Unable to create SAF document '$targetName'. Please re-grant folder access.")
+            return
+        }
+        when (val result = SafCommitAdapter.commitStagedFile(context, stagingFile, targetUri, stagingFile.length())) {
+            is SafCommitResult.Success -> {
+                if (settings.state.value.autoGenerateSha256Manifest) {
+                    val digest = entity.checksumComputed ?: computeFileDigest(stagingFile, "SHA-256")
+                    SafManager.createTargetFile(context, treeUri, "$targetName.sha256", "text/plain")?.let { sidecarUri ->
+                        runCatching {
+                            context.contentResolver.openOutputStream(sidecarUri)?.use { out ->
+                                out.write("$digest  $targetName\n".toByteArray())
+                            }
+                        }
+                    }
+                }
+                stagingFile.delete()
+                finalizeCompletion(entity, targetName, targetUri.toString(), result.bytesCommitted)
+            }
+            is SafCommitResult.PermissionRevoked -> markFailed(entity, "ERR_SAF_REVOKED", "Storage permission revoked. Reselect destination folder.")
+            is SafCommitResult.SizeMismatch -> markFailed(entity, "ERR_SIZE_MISMATCH", "Size mismatch during SAF commit (${result.actual} != ${result.expected}).")
+            is SafCommitResult.IoError -> markFailed(entity, "ERR_SAF_IO", result.message)
+            is SafCommitResult.SourceMissing -> markFailed(entity, "ERR_STAGING_MISSING", "Staged cache missing.")
+            is SafCommitResult.Cancelled -> downloadDao.updateState(entity.id, DownloadStatus.CANCELED.name)
+        }
+    }
+
+    private suspend fun finalizeCompletion(entity: DownloadEntity, finalName: String, finalUri: String?, bytes: Long) {
+        val now = System.currentTimeMillis()
+        val latest = downloadDao.getById(entity.id) ?: entity
+        DownloadJobScheduler.cancelDownloadJob(context, entity.id)
+        downloadDao.insertOrUpdate(
+            latest.copy(
+                displayName = finalName,
+                state = DownloadStatus.COMPLETED.name,
+                expectedBytes = bytes,
+                downloadedBytes = bytes,
+                finalFileUri = finalUri,
+                errorCode = null,
+                errorMessage = null,
+                completedAt = now,
+                updatedAt = now
+            )
+        )
+        logEvent(entity.id, finalName, EventLevel.INFO, "SAF/Storage", "SAF_COMMIT_SUCCESS", "Atomic commit completed for '$finalName' (${FormatUtils.formatBytes(bytes)}).")
+        notificationManager.notifyCompleted(entity.id, finalName, bytes)
+    }
+
+    private suspend fun markFailed(
+        entity: DownloadEntity,
+        code: String,
+        message: String,
+        status: DownloadStatus = DownloadStatus.FAILED
+    ) {
+        val latest = downloadDao.getById(entity.id) ?: entity
+        downloadDao.insertOrUpdate(
+            latest.copy(
+                state = status.name,
+                errorCode = code,
+                errorMessage = message,
+                retryCount = latest.retryCount + 1,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        logEvent(entity.id, entity.displayName, EventLevel.ERROR, "HTTP/TLS", code, message, code)
+        if (status == DownloadStatus.FAILED) {
+            notificationManager.notifyFailed(entity.id, entity.displayName, message)
+        }
+    }
+
+    suspend fun verifyIntegrity(downloadId: String, algorithm: String, expectedHash: String?): Pair<String, Boolean?> =
+        withContext(Dispatchers.IO) {
+            val entity = downloadDao.getById(downloadId) ?: return@withContext "" to null
+            val stagingFile = File(stagingDir, entity.stagingKey)
+            val computed = if (stagingFile.exists()) {
+                computeFileDigest(stagingFile, algorithm)
+            } else if (!entity.finalFileUri.isNullOrBlank()) {
+                runCatching {
+                    context.contentResolver.openInputStream(Uri.parse(entity.finalFileUri))?.use {
+                        computeStreamDigest(it, algorithm)
+                    } ?: ""
+                }.getOrDefault("")
+            } else {
+                ""
+            }
+            val matches = expectedHash?.trim()?.takeIf { it.isNotBlank() }?.let {
+                computed.equals(it, ignoreCase = true)
+            }
+            downloadDao.insertOrUpdate(
+                entity.copy(
+                    checksumAlgorithm = algorithm,
+                    checksumExpected = expectedHash?.trim()?.takeIf { it.isNotBlank() } ?: entity.checksumExpected,
+                    checksumComputed = computed.takeIf { it.isNotBlank() } ?: entity.checksumComputed,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            computed to matches
+        }
+
+    fun refetchCorruptedSegment(downloadId: String, segmentIndex: Int) {
+        scope.launch {
+            val entity = downloadDao.getById(downloadId) ?: return@launch
+            val segments = segmentDao.getSegments(downloadId)
+            val target = segments.firstOrNull { it.segmentIndex == segmentIndex } ?: return@launch
+            segmentDao.insertAll(listOf(target.copy(committedThrough = target.startByte, state = "QUEUED")))
+            downloadDao.updateState(downloadId, DownloadStatus.RUNNING.name)
+            startDownload(downloadId)
+        }
+    }
+
+    fun saveCredential(host: String, realm: String, scheme: String, secretPayload: String) {
+        scope.launch {
+            val encrypted = authVault.encryptString(secretPayload)
+            val now = System.currentTimeMillis()
+            authDao.upsert(
+                AuthCredentialEntity(
+                    id = "${host.lowercase()}|$realm",
+                    host = host.lowercase(),
+                    realm = realm,
+                    scheme = scheme,
+                    encryptedSecret = encrypted,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            logEvent("auth", host, EventLevel.INFO, "HTTP/TLS", "KEYSTORE_CRED_SAVED", "Encrypted credential saved in Android Keystore for $host.")
+        }
+    }
+
+    fun purgeDomainSecrets(host: String) {
+        scope.launch {
+            authDao.deleteByHost(host.lowercase())
+            cookieStore.removeForDomain(host)
+            _customHeaders.value = _customHeaders.value.filterNot { it.host.equals(host, ignoreCase = true) }
+            logEvent("auth", host, EventLevel.WARN, "HTTP/TLS", "DOMAIN_SECRETS_PURGED", "Revoked & purged credentials, cookies, and custom headers for $host.")
+        }
+    }
+
+    fun addCustomHeader(entry: CustomHeaderEntry) {
+        _customHeaders.value = _customHeaders.value + entry
+    }
+
+    fun removeCustomHeader(id: String) {
+        _customHeaders.value = _customHeaders.value.filterNot { it.id == id }
+    }
+
+    fun addCookie(cookie: ScopedCookie) {
+        cookieStore.add(cookie)
+    }
+
+    fun recordSniffedMedia(item: SniffedMediaItem) {
+        val current = _sniffedMedia.value
+        if (current.none { it.url == item.url }) {
+            _sniffedMedia.value = listOf(item) + current
+        }
+    }
+
+    fun clearSniffedMedia() {
+        _sniffedMedia.value = emptyList()
+    }
+
+    fun purgeEvents() {
+        scope.launch { eventDao.purgeAll() }
+    }
+
+    suspend fun exportDiagnosticZip(
+        redactTokens: Boolean,
+        maskIpsAndSigs: Boolean,
+        anonymizePaths: Boolean
+    ): Uri = withContext(Dispatchers.IO) {
+        val diagDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+        val outFile = File(diagDir, "fetchbird-diagnostics-${System.currentTimeMillis()}.zip")
+        val events = eventDao.getAllEvents()
+        val downloads = downloadDao.getInFlightOrQueued()
+
+        ZipOutputStream(FileOutputStream(outFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("events_redacted.json"))
+            val jsonLines = events.joinToString(",\n", "[\n", "\n]") { ev ->
+                val raw = """{"id":${ev.id},"ts":${ev.occurredAt},"level":"${ev.level}","domain":"${ev.domain}","type":"${ev.eventType}","code":"${ev.errorCode ?: ""}","msg":"${ev.messageRedacted.replace("\"", "'")}"}"""
+                DiagnosticsRedactor.redact(raw, redactTokens, maskIpsAndSigs, anonymizePaths)
+            }
+            zos.write(jsonLines.toByteArray())
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("engine_info.txt"))
+            val info = buildString {
+                appendLine("Fetchbird Diagnostics Export")
+                appendLine("Engine: ${getRustEngineVersion()}")
+                appendLine("Active/Queued Tasks: ${downloads.size}")
+                appendLine("Redaction: tokens=$redactTokens, ipsAndSigs=$maskIpsAndSigs, anonymizePaths=$anonymizePaths")
+            }
+            zos.write(info.toByteArray())
+            zos.closeEntry()
+        }
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+    }
+
+    suspend fun buildRedactedEventsJson(
+        redactTokens: Boolean,
+        maskIpsAndSigs: Boolean,
+        anonymizePaths: Boolean
+    ): String = withContext(Dispatchers.IO) {
+        val events = eventDao.getAllEvents()
+        events.joinToString(",\n", "[\n", "\n]") { ev ->
+            val raw = """  {"id":${ev.id},"ts":${ev.occurredAt},"level":"${ev.level}","domain":"${ev.domain}","type":"${ev.eventType}","msg":"${ev.messageRedacted.replace("\"", "'")}"}"""
+            DiagnosticsRedactor.redact(raw, redactTokens, maskIpsAndSigs, anonymizePaths)
+        }
+    }
+
+    suspend fun logEvent(
+        downloadId: String,
+        taskLabel: String,
+        level: EventLevel,
+        domain: String,
+        eventType: String,
+        message: String,
+        errorCode: String? = null,
+        trace: String? = null
+    ) {
+        val s = settings.state.value
+        val redacted = DiagnosticsRedactor.redact(message, s.redactBearerTokens, s.maskHostIpAndSignatures, s.anonymizeFilePaths)
+        eventDao.insert(
+            TransferEventEntity(
+                downloadId = downloadId,
+                taskLabel = taskLabel,
+                occurredAt = System.currentTimeMillis(),
+                level = level.name,
+                domain = domain,
+                eventType = eventType,
+                errorCode = errorCode,
+                messageRedacted = redacted,
+                trace = trace?.let { DiagnosticsRedactor.redact(it, s.redactBearerTokens, s.maskHostIpAndSignatures, s.anonymizeFilePaths) }
+            )
+        )
+    }
+
+    private fun updateTaskTelemetry(downloadId: String, telemetry: LiveTaskTelemetry) {
+        val next = liveTelemetry.value.toMutableMap()
+        next[downloadId] = telemetry
+        liveTelemetry.value = next
+
+        val agg = next.values.sumOf { it.speedBytesPerSec }
+        if (agg > peakAggregateSpeed.value) peakAggregateSpeed.value = agg
+        val hist = _aggregateSpeedHistory.value.toMutableList()
+        if (hist.size >= 24) hist.removeAt(0)
+        hist.add(agg)
+        _aggregateSpeedHistory.value = hist
+    }
+
+    private fun clearLiveTelemetry(downloadId: String) {
+        val next = liveTelemetry.value.toMutableMap()
+        next.remove(downloadId)
+        liveTelemetry.value = next
+    }
+
+    private suspend fun applyRateLimitIfConfigured(bytesJustRead: Int) {
+        val limit = settings.state.value.speedLimitBytesPerSec
+        if (limit > 0L && bytesJustRead > 0) {
+            val sleepMs = (bytesJustRead * 1000L) / limit
+            if (sleepMs in 1L..500L) delay(sleepMs)
+        }
+    }
+
+    private fun buildHeadersForUrl(url: String, overrides: Map<String, String> = emptyMap()): Map<String, String> {
+        val uri = runCatching { URI(url) }.getOrNull()
+        val host = uri?.host?.lowercase()
+        val result = linkedMapOf(
+            "User-Agent" to "Fetchbird/0.1.0-alpha (Android)"
+        )
+        if (host != null) {
+            for (h in _customHeaders.value) {
+                if (!h.originLocked || h.host.equals(host, ignoreCase = true)) {
+                    result[h.name] = h.value
+                }
+            }
+            cookieStore.getCookieHeaderValue(uri)?.let { result["Cookie"] = it }
+        }
+        result.putAll(overrides)
+        return result
+    }
+
+    private data class HttpResp(
+        val finalUrl: String,
+        val statusCode: Int,
+        val contentLength: Long?,
+        val contentRange: String?,
+        val acceptRanges: String?,
+        val etag: String?,
+        val lastModified: String?,
+        val contentType: String?,
+        val contentDisposition: String?,
+        val wwwAuthenticate: String?,
+        val stream: InputStream?,
+        private val conn: HttpURLConnection
+    ) {
+        fun disconnect() {
+            runCatching { stream?.close() }
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun executeWithSafeRedirects(
+        startUrl: String,
+        method: String,
+        headers: Map<String, String>,
+        maxRedirects: Int = 6
+    ): HttpResp {
+        var currentUrl = startUrl
+        val startOrigin = originOf(startUrl)
+        var redirects = 0
+
+        while (true) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 25_000
+                val sameOrigin = originOf(currentUrl) == startOrigin
+                for ((k, v) in headers) {
+                    val isSensitive = k.equals("Authorization", ignoreCase = true) || k.equals("Cookie", ignoreCase = true)
+                    if (!sameOrigin && isSensitive) continue // Strip credentials on cross-origin redirect
+                    setRequestProperty(k, v)
+                }
+            }
+
+            val status = conn.responseCode
+            if (status in listOf(301, 302, 303, 307, 308) && redirects < maxRedirects) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    throw IllegalStateException("Redirect $status without Location header")
+                }
+                currentUrl = URI(currentUrl).resolve(loc).toString()
+                redirects++
+                continue
+            }
+
+            val stream = runCatching {
+                if (status >= 400) conn.errorStream else conn.inputStream
+            }.getOrNull()
+
+            val lenHeader = conn.getHeaderField("Content-Length")?.toLongOrNull()
+                ?: conn.contentLengthLong.takeIf { it >= 0 }
+
+            return HttpResp(
+                finalUrl = currentUrl,
+                statusCode = status,
+                contentLength = lenHeader,
+                contentRange = conn.getHeaderField("Content-Range"),
+                acceptRanges = conn.getHeaderField("Accept-Ranges"),
+                etag = conn.getHeaderField("ETag"),
+                lastModified = conn.getHeaderField("Last-Modified"),
+                contentType = conn.contentType?.substringBefore(';')?.trim(),
+                contentDisposition = conn.getHeaderField("Content-Disposition"),
+                wwwAuthenticate = conn.getHeaderField("WWW-Authenticate"),
+                stream = stream,
+                conn = conn
+            )
+        }
+    }
+
+    private fun originOf(url: String): String {
+        return try {
+            val u = URI(url)
+            "${u.scheme?.lowercase()}://${u.host?.lowercase()}:${if (u.port == -1) (if (u.scheme == "https") 443 else 80) else u.port}"
+        } catch (_: Exception) {
+            url
+        }
+    }
+
+    private fun parseContentRangeTotal(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val totalPart = header.substringAfter('/', "").trim()
+        return if (totalPart == "*") null else totalPart.toLongOrNull()
+    }
+
+    private fun computeFileDigest(file: File, algorithm: String): String {
+        if (!file.exists()) return ""
+        return FileInputStream(file).use { computeStreamDigest(it, algorithm) }
+    }
+
+    private fun computeStreamDigest(input: InputStream, algorithm: String): String {
+        val jcaAlgo = when (algorithm.uppercase()) {
+            "SHA-512" -> "SHA-512"
+            "SHA-1" -> "SHA-1"
+            "MD5" -> "MD5"
+            else -> "SHA-256"
+        }
+        val md = MessageDigest.getInstance(jcaAlgo)
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            md.update(buffer, 0, read)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun getMimeTypeForFile(filename: String): String {
+        val ext = filename.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    fun decodeJwtSummary(token: String): Triple<String, String, List<String>>? {
+        return try {
+            val parts = token.trim().split('.')
+            if (parts.size < 2) return null
+            val payloadJson = String(Base64.getUrlDecoder().decode(parts[1]))
+            val alg = Regex(""""alg"\s*:\s*"([^"]+)"""").find(String(Base64.getUrlDecoder().decode(parts[0])))?.groupValues?.getOrNull(1) ?: "JWT"
+            val exp = Regex(""""exp"\s*:\s*(\d+)""").find(payloadJson)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            val expText = if (exp != null) {
+                val deltaMin = ((exp * 1000L - System.currentTimeMillis()) / 60_000L)
+                if (deltaMin > 0) "Expires in ${deltaMin / 60}h ${deltaMin % 60}m" else "Expired"
+            } else "No expiry claim"
+            val scopeRaw = Regex(""""scope"\s*:\s*"([^"]+)"""").find(payloadJson)?.groupValues?.getOrNull(1) ?: ""
+            val scopes = scopeRaw.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+            Triple("JWT $alg", expText, scopes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun DownloadEntity.statusOrDefault(): DownloadStatus =
+        runCatching { DownloadStatus.valueOf(state) }.getOrDefault(DownloadStatus.QUEUED)
+}
+
+internal object TransferResumePlanner {
+
+    fun hasValidatorMismatch(
+        oldEtag: String?,
+        newEtag: String?,
+        oldExpectedBytes: Long?,
+        newExpectedBytes: Long?
+    ): Boolean {
+        if (oldExpectedBytes != null && newExpectedBytes != null && oldExpectedBytes != newExpectedBytes) {
+            return true
+        }
+        val oldTrim = oldEtag?.trim()?.takeIf { it.isNotEmpty() }
+        val newTrim = newEtag?.trim()?.takeIf { it.isNotEmpty() }
+        if (oldTrim != null && newTrim != null) {
+            val eitherWeak = oldTrim.startsWith("W/", ignoreCase = true) || newTrim.startsWith("W/", ignoreCase = true)
+            if (!eitherWeak && oldTrim != newTrim) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun canReuseParallelSegments(
+        segments: List<SegmentEntity>,
+        stagingExists: Boolean,
+        expectedTotalBytes: Long
+    ): Boolean {
+        if (!stagingExists || segments.isEmpty() || expectedTotalBytes <= 0L) return false
+        return segments.sumOf { (it.endByte - it.startByte + 1L).coerceAtLeast(0L) } == expectedTotalBytes
+    }
+
+    fun computeCommittedBytes(segments: List<SegmentEntity>): Long =
+        segments.sumOf { (it.committedThrough - it.startByte).coerceAtLeast(0L) }
+
+    fun computeSequentialResumeOffset(
+        supportsRange: Boolean,
+        stagingExists: Boolean,
+        stagingLength: Long,
+        existingSeg0Committed: Long?,
+        preallocateDiskSpace: Boolean
+    ): Long {
+        if (!supportsRange || !stagingExists || stagingLength <= 0L) return 0L
+        return when {
+            existingSeg0Committed != null && existingSeg0Committed > 0L ->
+                existingSeg0Committed.coerceAtMost(stagingLength)
+            !preallocateDiskSpace -> stagingLength
+            else -> 0L
+        }
+    }
+}

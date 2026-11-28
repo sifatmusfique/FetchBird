@@ -1,0 +1,29 @@
+[workspace]
+members = [
+    "crates/fetchbird-core",
+    "crates/fetchbird-net",
+    "crates/fetchbird-storage",
+    "crates/fetchbird-ffi",
+    "crates/fetchbird-bench",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["FetchBird Contributors"]
+license = "Apache-2.0"
+
+[workspace.dependencies]
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+thiserror = "2.0"
+crc32fast = "1.4"
+tracing = "0.1"
+uniffi = "0.28"
+tokio-util = "0.7"
+fetchbird-core = { path = "crates/fetchbird-core" }
+fetchbird-net = { path = "crates/fetchbird-net" }
+fetchbird-storage = { path = "crates/fetchbird-storage" }
+
+

@@ -1,0 +1,23 @@
+﻿[package]
+name = "uniffi-fetchbird"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "uniffi_fetchbird"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+fetchbird-core.workspace = true
+fetchbird-net.workspace = true
+fetchbird-storage.workspace = true
+uniffi = { workspace = true, features = ["build", "cli"] }
+thiserror.workspace = true
+
+[build-dependencies]
+uniffi = { workspace = true, features = ["build"] }

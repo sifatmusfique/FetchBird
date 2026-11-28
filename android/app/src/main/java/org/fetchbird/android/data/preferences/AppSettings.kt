@@ -1,0 +1,124 @@
+package org.fetchbird.android.data.preferences
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.fetchbird.android.domain.model.ScheduleRules
+
+@Immutable
+data class AppSettingsState(
+    val onboardingCompleted: Boolean = false,
+    val defaultThreadsPerTask: Int = 8,
+    val maxConcurrentTasks: Int = 2,
+    val globalConnectionCap: Int = 24,
+    val dynamicRangeReallocation: Boolean = true,
+    val preallocateDiskSpace: Boolean = true,
+    val speedLimitBytesPerSec: Long = 0L, // 0 = Unlimited
+    val wifiOnlyLargeFiles: Boolean = false,
+    val pauseQueueOnCellular: Boolean = true,
+    val pauseIfBatteryLow: Boolean = true,
+    val autoScheduleEnabled: Boolean = true,
+    val defaultSafTreeUri: String? = null,
+    val defaultSafDisplayPath: String = "/storage/emulated/0/Download/Fetchbird",
+    val strictSafCommitGate: Boolean = true,
+    val autoGenerateSha256Manifest: Boolean = true,
+    val darkThemeEnabled: Boolean = true,
+    val redactBearerTokens: Boolean = true,
+    val maskHostIpAndSignatures: Boolean = true,
+    val anonymizeFilePaths: Boolean = false,
+    val snifferAutoDetectPlaylists: Boolean = true,
+    val snifferInterceptDirectFiles: Boolean = true,
+    val snifferStripCrossOriginReferer: Boolean = true,
+    val scheduleRules: ScheduleRules = ScheduleRules()
+)
+
+class AppSettings(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("fetchbird_prefs", Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<AppSettingsState> = _state.asStateFlow()
+
+    private fun load(): AppSettingsState {
+        val ssidRaw = prefs.getString("sched_ssids", "Home_5G_Fiber,Office_Corp") ?: ""
+        val ssids = ssidRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return AppSettingsState(
+            onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
+            defaultThreadsPerTask = prefs.getInt("default_threads", 8).coerceIn(1, 16),
+            maxConcurrentTasks = prefs.getInt("max_concurrent_tasks", 2).coerceIn(1, 4),
+            dynamicRangeReallocation = prefs.getBoolean("dynamic_realloc", true),
+            preallocateDiskSpace = prefs.getBoolean("prealloc_disk", true),
+            speedLimitBytesPerSec = prefs.getLong("speed_limit_bps", 0L),
+            wifiOnlyLargeFiles = prefs.getBoolean("wifi_only_large", false),
+            pauseQueueOnCellular = prefs.getBoolean("pause_cellular", true),
+            pauseIfBatteryLow = prefs.getBoolean("pause_low_battery", true),
+            autoScheduleEnabled = prefs.getBoolean("auto_schedule", true),
+            defaultSafTreeUri = prefs.getString("saf_tree_uri", null),
+            defaultSafDisplayPath = prefs.getString("saf_display_path", "/storage/emulated/0/Download/Fetchbird")
+                ?: "/storage/emulated/0/Download/Fetchbird",
+            strictSafCommitGate = prefs.getBoolean("strict_saf_gate", true),
+            autoGenerateSha256Manifest = prefs.getBoolean("auto_sha256_manifest", true),
+            darkThemeEnabled = prefs.getBoolean("dark_theme", true),
+            redactBearerTokens = prefs.getBoolean("redact_tokens", true),
+            maskHostIpAndSignatures = prefs.getBoolean("mask_ips_sigs", true),
+            anonymizeFilePaths = prefs.getBoolean("anonymize_paths", false),
+            snifferAutoDetectPlaylists = prefs.getBoolean("sniffer_playlists", true),
+            snifferInterceptDirectFiles = prefs.getBoolean("sniffer_direct", true),
+            snifferStripCrossOriginReferer = prefs.getBoolean("sniffer_strip_ref", true),
+            scheduleRules = ScheduleRules(
+                enabled = prefs.getBoolean("sched_enabled", true),
+                startHour = prefs.getInt("sched_start_hour", 2),
+                endHour = prefs.getInt("sched_end_hour", 6),
+                activeDaysMask = prefs.getInt("sched_days_mask", 0b1111111),
+                unmeteredWifiOnly = prefs.getBoolean("sched_wifi_only", true),
+                ssidWhitelist = ssids,
+                roamVpnGuard = prefs.getBoolean("sched_vpn_guard", false),
+                requireCharging = prefs.getBoolean("sched_charging", true),
+                minBatteryPercent = prefs.getInt("sched_min_battery", 25),
+                thermalProtection = prefs.getBoolean("sched_thermal", true)
+            )
+        )
+    }
+
+    fun update(transform: (AppSettingsState) -> AppSettingsState) {
+        val next = transform(_state.value)
+        _state.value = next
+        prefs.edit().apply {
+            putBoolean("onboarding_completed", next.onboardingCompleted)
+            putInt("default_threads", next.defaultThreadsPerTask)
+            putInt("max_concurrent_tasks", next.maxConcurrentTasks)
+            putBoolean("dynamic_realloc", next.dynamicRangeReallocation)
+            putBoolean("prealloc_disk", next.preallocateDiskSpace)
+            putLong("speed_limit_bps", next.speedLimitBytesPerSec)
+            putBoolean("wifi_only_large", next.wifiOnlyLargeFiles)
+            putBoolean("pause_cellular", next.pauseQueueOnCellular)
+            putBoolean("pause_low_battery", next.pauseIfBatteryLow)
+            putBoolean("auto_schedule", next.autoScheduleEnabled)
+            putString("saf_tree_uri", next.defaultSafTreeUri)
+            putString("saf_display_path", next.defaultSafDisplayPath)
+            putBoolean("strict_saf_gate", next.strictSafCommitGate)
+            putBoolean("auto_sha256_manifest", next.autoGenerateSha256Manifest)
+            putBoolean("dark_theme", next.darkThemeEnabled)
+            putBoolean("redact_tokens", next.redactBearerTokens)
+            putBoolean("mask_ips_sigs", next.maskHostIpAndSignatures)
+            putBoolean("anonymize_paths", next.anonymizeFilePaths)
+            putBoolean("sniffer_playlists", next.snifferAutoDetectPlaylists)
+            putBoolean("sniffer_direct", next.snifferInterceptDirectFiles)
+            putBoolean("sniffer_strip_ref", next.snifferStripCrossOriginReferer)
+            putBoolean("sched_enabled", next.scheduleRules.enabled)
+            putInt("sched_start_hour", next.scheduleRules.startHour)
+            putInt("sched_end_hour", next.scheduleRules.endHour)
+            putInt("sched_days_mask", next.scheduleRules.activeDaysMask)
+            putBoolean("sched_wifi_only", next.scheduleRules.unmeteredWifiOnly)
+            putString("sched_ssids", next.scheduleRules.ssidWhitelist.joinToString(","))
+            putBoolean("sched_vpn_guard", next.scheduleRules.roamVpnGuard)
+            putBoolean("sched_charging", next.scheduleRules.requireCharging)
+            putInt("sched_min_battery", next.scheduleRules.minBatteryPercent)
+            putBoolean("sched_thermal", next.scheduleRules.thermalProtection)
+            apply()
+        }
+    }
+}

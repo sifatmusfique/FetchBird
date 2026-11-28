@@ -105,3 +105,11 @@ Reusable UI primitives live in [FetchBirdDesignComponents.kt](file:///c:/FetchBi
   - `FetchbirdMainTopBar`: Shows bird icon + Manrope `"FetchBird"` wordmark on Downloads tab, Inter `ScreenTitle` on Queue/Activity/Settings, offline pill only when disconnected, and contextual actions + `MoreVert` overflow menu with `48.dp` `IconButton` targets.
   - `FetchbirdStackTopBar`: Clean secondary destination header with `48.dp` back navigation button and optional action slot.
   - `FetchbirdBottomNavBar`: Material 3 `NavigationBar` with sentence-case destinations (`Downloads`, `Queue`, `Activity`, `Settings`), Filled/Outlined icons, and `PrimaryContainer` selection indicator integrated with `HorizontalPager`.
+
+---
+
+## 6. Accessibility, Layout & State Rules (Phases 4–9)
+
+- **Touch Targets & Font Scaling**: Interactive controls use a minimum `48.dp` touch target (`FetchBirdDimensions.MinTouchTarget` / `ButtonHeight`), paired with `heightIn` containers so text scales cleanly at `1.3x` Android system font scale without clipping or overlap.
+- **Honest States & Semantics**: All statistics reflect live state (idle sparklines hidden when throughput is `0`, `0` verified downloads show `"No files verified yet"`, unavailable actions disabled cleanly, destructive actions guarded by `ConfirmationDialog`, and `Global connection limit` preserved strictly read-only).
+- **Consistent Sentence Case**: Titles, chips, status badges, and secondary destinations (`ShareOverlayActivity`, `AddDownloadScreen`, `DownloadDetailScreen`, `BatchImportScreen`, `BrowserSnifferScreen`, `AuthVaultScreen`, `BearerHeadersScreen`, `ScheduledRulesScreen`, `OnboardingPermissionsScreen`, `StorageConflictScreen`, `IntegrityVerificationScreen`, `DiagnosticsViewerScreen`) use sentence case and progressive disclosure.

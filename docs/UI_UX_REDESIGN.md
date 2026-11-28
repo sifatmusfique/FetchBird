@@ -16,7 +16,7 @@ This document tracks incremental execution and verification across Phases 1–9.
 | **Phase 6** | Activity history & Diagnostics split | Complete (Verified) | 23/23 unit tests pass (`DiagnosticEventFormatterTest` added); installed on `24069RA21C` (`86595ab9`), Light & Dark Activity (History + Diagnostics) and `Diagnostic logs` viewer verified |
 | **Phase 7** | Settings screen restructuring & dialogs | Complete (Verified) | 23/23 unit tests pass; installed on `24069RA21C` (`86595ab9`), Light & Dark Settings, Appearance radio dialog, and read-only `Global connection limit` verified |
 | **Phase 8** | Secondary screens, Share overlay, Add download & UX polish | Complete (Verified) | 23/23 unit tests pass with zero warnings; installed on `24069RA21C` (`86595ab9`), Light & Dark Share overlay, Add download, Scheduled downloads, and Permissions & setup verified |
-| **Phase 9** | Final accessibility, performance & regression sign-off | Pending | — |
+| **Phase 9** | Final accessibility, performance & regression sign-off | Complete (Verified) | Verified `1.3x` font scale (`phase9_*_130.png`) across all 4 tabs, `HorizontalPager` swipe navigation, Light/Dark parity, `23/23` unit tests, and zero `AndroidRuntime` errors |
 
 ---
 
@@ -70,3 +70,19 @@ This document tracks incremental execution and verification across Phases 1–9.
   - [ShareOverlayActivity.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/ShareOverlayActivity.kt), [AddDownloadScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/AddDownloadScreen.kt), [DownloadDetailScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/DownloadDetailScreen.kt), [BatchImportScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/BatchImportScreen.kt), [BrowserSnifferScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/BrowserSnifferScreen.kt), [AuthVaultScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/AuthVaultScreen.kt), [BearerHeadersScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/BearerHeadersScreen.kt), [ScheduledRulesScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/ScheduledRulesScreen.kt), [OnboardingPermissionsScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/OnboardingPermissionsScreen.kt), [StorageConflictScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/StorageConflictScreen.kt), [IntegrityVerificationScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/IntegrityVerificationScreen.kt).
 - **Compiler Cleanup**: Resolved remaining AutoMirrored icon deprecation warnings across secondary screens plus [DownloadsHomeScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/DownloadsHomeScreen.kt) and [QueueManagementScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/QueueManagementScreen.kt).
 - **Verification (`86595ab9`)**: Zero warnings on `assembleDebug`; `23/23` unit tests passed; Light & Dark screenshots inspected across Add download (`phase8_add_light.png`, `phase8_add_dark.png`), Share overlay with YouTube intent (`phase8_share_light.png`, `phase8_share_dark.png`), Scheduled downloads (`phase8_schedule_light.png`), and Permissions & setup (`phase8_onboarding_light.png`) with zero runtime errors.
+
+---
+
+## Phase 9 Notes & Commit History
+- **Accessibility & Font Scaling (`86595ab9`)**: Tested Android `system font_scale = 1.3` across Downloads (`phase9_downloads_130.png`), Queue (`phase9_queue_130.png`), Activity (`phase9_activity_130.png`), and Settings (`phase9_settings_130.png`) via `HorizontalPager` swiping; zero clipping, overlap, or truncated interactive controls, then restored `font_scale = 1.0`.
+- **Architecture & Engine Integrity**: Preserved Rust engine (`uniffi.fetchbird`), JNI/IPC, Room database schema & DAOs, SAF storage flows, `SocialMediaExtractor`, `AuthVault`, WorkManager/JobScheduler/ForegroundService, `HorizontalPager` + inactive-page `StateFlow` freezing, and read-only `globalConnectionCap`.
+- **Git Checkpoints**:
+  - `cd58c65` — Baseline before UI/UX redesign (Phase 1 audit complete)
+  - `9b07150` — Phase 2: centralized design system, Inter/Manrope fonts, `ThemeMode`, and docs
+  - `333437f` — Phase 3: shared design components, contextual header, and Material 3 bottom navigation
+  - `42f4959` — Phase 4: Downloads home screen redesign
+  - `0ff9f43` — Phase 5: Queue screen redesign
+  - `56fc4ba` — Phase 6: Activity history and Diagnostics split
+  - `9f2e25f` — Phase 7: Settings screen restructuring and `Appearance`/`Speed limit` dialogs
+  - `895f567` — Phase 8: Secondary screens and Share overlay UX polish
+  - Phase 9 commit created upon finalizing these verification notes.

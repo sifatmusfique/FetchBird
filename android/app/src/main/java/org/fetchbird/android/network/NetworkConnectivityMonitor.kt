@@ -15,7 +15,8 @@ data class NetworkStatus(
     val isConnected: Boolean = false,
     val isWifi: Boolean = false,
     val isMetered: Boolean = true,
-    val transportLabel: String = "OFFLINE"
+    val transportLabel: String = "OFFLINE",
+    val displayLabel: String = "Offline"
 )
 
 class NetworkConnectivityMonitor(context: Context) {
@@ -77,11 +78,19 @@ class NetworkConnectivityMonitor(context: Context) {
             isCellular -> "NET_CELL // METERED"
             else -> "NET_ACTIVE"
         }
+        val friendlyLabel = when {
+            !hasNet -> "Offline"
+            isWifi -> "Wi-Fi connected"
+            isEthernet -> "Ethernet connected"
+            isCellular -> "Mobile data"
+            else -> "Network connected"
+        }
         return NetworkStatus(
             isConnected = hasNet,
             isWifi = isWifi || isEthernet,
             isMetered = isMetered,
-            transportLabel = label
+            transportLabel = label,
+            displayLabel = friendlyLabel
         )
     }
 }

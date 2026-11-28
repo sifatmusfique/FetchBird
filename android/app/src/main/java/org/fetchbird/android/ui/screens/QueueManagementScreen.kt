@@ -281,7 +281,7 @@ fun QueueManagementScreen(
         item(key = "queue_order_header", contentType = "header") {
             SectionHeader(
                 title = "Queue order (${queueItems.size})",
-                actionLabel = if (queueItems.size > 1) "Highest priority first" else null
+                supportingText = if (queueItems.size > 1) "Highest priority first" else null
             )
         }
 

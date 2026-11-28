@@ -6,51 +6,51 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Launch
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.DonutLarge
-import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Verified
-import androidx.compose.material.icons.outlined.Warning
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,27 +59,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
+import org.fetchbird.android.domain.model.EventLevel
 import org.fetchbird.android.domain.model.TransferEventItem
 import org.fetchbird.android.domain.util.FormatUtils
-import org.fetchbird.android.ui.components.CompactIconAction
-import org.fetchbird.android.ui.components.StatusBadge
+import org.fetchbird.android.ui.components.ConfirmationDialog
+import org.fetchbird.android.ui.components.EmptyState
+import org.fetchbird.android.ui.components.FetchBirdCard
+import org.fetchbird.android.ui.components.FilterChipGroup
+import org.fetchbird.android.ui.components.FilterChipItem
+import org.fetchbird.android.ui.components.MetricCard
+import org.fetchbird.android.ui.components.PrimaryButton
+import org.fetchbird.android.ui.components.SearchField
+import org.fetchbird.android.ui.components.SecondaryButton
+import org.fetchbird.android.ui.components.SectionHeader
+import org.fetchbird.android.ui.components.StatusIndicator
+import org.fetchbird.android.ui.theme.FetchBirdDimensions
+import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdShapes
+import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
+import org.fetchbird.android.ui.util.DiagnosticEventFormatter
 
-private enum class ActivityFilter(val label: String) {
-    ALL("ALL"),
-    COMPLETED("COMPLETED"),
-    FAILED("FAILED"),
-    EVENTS("EVENT BUS")
+private enum class ActivitySegment(val label: String) {
+    HISTORY("Download history"),
+    DIAGNOSTICS("Diagnostics")
+}
+
+private enum class HistoryFilter(val label: String) {
+    ALL("All"),
+    COMPLETED("Completed"),
+    FAILED("Failed")
 }
 
 @Composable
@@ -93,482 +110,702 @@ fun ActivityHistoryScreen(
     onPurgeEvents: () -> Unit
 ) {
     val context = LocalContext.current
+    var segment by remember { mutableStateOf(ActivitySegment.HISTORY) }
     var searchQuery by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(ActivityFilter.ALL) }
-    var expandLogs by remember { mutableStateOf(false) }
+    var historyFilter by remember { mutableStateOf(HistoryFilter.ALL) }
+    var pendingDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var showClearLogsConfirm by remember { mutableStateOf(false) }
 
-    val completedItems = remember(downloads, searchQuery) {
+    val allHistoryItems = remember(downloads) {
         downloads.filter {
-            it.status == DownloadStatus.COMPLETED &&
-                (searchQuery.isBlank() || it.displayName.contains(searchQuery, true) || (it.checksumComputed?.contains(searchQuery, true) == true))
-        }
-    }
-    val failedItems = remember(downloads, searchQuery) {
-        downloads.filter {
-            (it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELED) &&
-                (searchQuery.isBlank() || it.displayName.contains(searchQuery, true))
-        }
+            it.status == DownloadStatus.COMPLETED ||
+                it.status == DownloadStatus.FAILED ||
+                it.status == DownloadStatus.CANCELED
+        }.sortedByDescending { it.completedAt ?: it.updatedAt }
     }
 
-    val totalCommittedBytes = remember(completedItems) { completedItems.sumOf { it.totalBytes ?: it.downloadedBytes } }
+    val completedAll = remember(allHistoryItems) {
+        allHistoryItems.filter { it.status == DownloadStatus.COMPLETED }
+    }
+    val failedAll = remember(allHistoryItems) {
+        allHistoryItems.filter { it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELED }
+    }
+    val verifiedCount = remember(completedAll) {
+        completedAll.count { !it.checksumComputed.isNullOrBlank() }
+    }
+    val totalSavedBytes = remember(completedAll) {
+        completedAll.sumOf { it.totalBytes ?: it.downloadedBytes }
+    }
+
+    val filteredHistory = remember(allHistoryItems, historyFilter, searchQuery) {
+        allHistoryItems
+            .filter { item ->
+                when (historyFilter) {
+                    HistoryFilter.ALL -> true
+                    HistoryFilter.COMPLETED -> item.status == DownloadStatus.COMPLETED
+                    HistoryFilter.FAILED -> item.status == DownloadStatus.FAILED || item.status == DownloadStatus.CANCELED
+                }
+            }
+            .filter { item ->
+                if (searchQuery.isBlank()) true
+                else item.displayName.contains(searchQuery, ignoreCase = true) ||
+                    item.sourceUrl.contains(searchQuery, ignoreCase = true) ||
+                    (item.checksumComputed?.contains(searchQuery, ignoreCase = true) == true)
+            }
+    }
+
+    val groupedHistory = remember(filteredHistory) {
+        val now = System.currentTimeMillis()
+        val buckets = linkedMapOf<String, MutableList<DownloadItem>>()
+        filteredHistory.forEach { item ->
+            val ts = item.completedAt ?: item.updatedAt
+            val label = DiagnosticEventFormatter.classifyDateGroup(ts, nowMs = now)
+            buckets.getOrPut(label) { mutableListOf() }.add(item)
+        }
+        buckets.toList()
+    }
+
+    val filterChips = remember(allHistoryItems, completedAll, failedAll) {
+        listOf(
+            FilterChipItem(HistoryFilter.ALL, HistoryFilter.ALL.label, allHistoryItems.size),
+            FilterChipItem(HistoryFilter.COMPLETED, HistoryFilter.COMPLETED.label, completedAll.size),
+            FilterChipItem(HistoryFilter.FAILED, HistoryFilter.FAILED.label, failedAll.size, isAlert = true)
+        )
+    }
+
+    pendingDeleteItem?.let { item ->
+        ConfirmationDialog(
+            title = "Delete download?",
+            message = "Remove \"${item.displayName}\" from FetchBird and delete any local file data?",
+            confirmLabel = "Delete",
+            isDestructive = true,
+            onConfirm = {
+                onDeleteItem(item.id)
+                pendingDeleteItem = null
+            },
+            onDismiss = { pendingDeleteItem = null }
+        )
+    }
+
+    if (showClearLogsConfirm) {
+        ConfirmationDialog(
+            title = "Clear diagnostic logs?",
+            message = "Remove all ${events.size} locally recorded diagnostic events? This does not affect your downloaded files.",
+            confirmLabel = "Clear logs",
+            isDestructive = true,
+            onConfirm = {
+                onPurgeEvents()
+                showClearLogsConfirm = false
+            },
+            onDismiss = { showClearLogsConfirm = false }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(FetchbirdTokens.Surface),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(FetchbirdTokens.Background),
+        contentPadding = PaddingValues(
+            start = FetchBirdSpacing.ScreenHorizontal,
+            end = FetchBirdSpacing.ScreenHorizontal,
+            top = FetchBirdSpacing.Sm,
+            bottom = 104.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
     ) {
-        // Search Bar
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(FetchbirdTokens.SurfaceContainerLow)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.Search, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (searchQuery.isEmpty()) {
-                        Text("Search history, logs, or SHA-256...", style = FetchbirdType.BodyMd, color = FetchbirdTokens.Outline)
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        textStyle = FetchbirdType.BodyMd.copy(color = FetchbirdTokens.OnSurface),
-                        cursorBrush = SolidColor(FetchbirdTokens.Primary),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        // Filter Chips + Maintenance Row
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ActivityFilter.entries.forEach { f ->
-                        val selected = filter == f
-                        val count = when (f) {
-                            ActivityFilter.ALL -> completedItems.size + failedItems.size
-                            ActivityFilter.COMPLETED -> completedItems.size
-                            ActivityFilter.FAILED -> failedItems.size
-                            ActivityFilter.EVENTS -> events.size
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) FetchbirdTokens.Primary else FetchbirdTokens.SurfaceContainer)
-                                .clickable { filter = f }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = f.label,
-                                style = FetchbirdType.LabelMd,
-                                color = if (selected) FetchbirdTokens.OnPrimary else FetchbirdTokens.OnSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "$count",
-                                style = FetchbirdType.LabelSm,
-                                color = if (selected) FetchbirdTokens.OnPrimary else FetchbirdTokens.Primary
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "RETENTION: LOCAL SQLITE WAL",
-                        style = FetchbirdType.LabelSm,
-                        color = FetchbirdTokens.OnSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(FetchbirdTokens.SurfaceContainerHigh)
-                                .clickable { onOpenDiagnostics() }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) {
-                            Icon(Icons.Outlined.IosShare, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("EXPORT AUDIT", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurface)
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onPurgeEvents() }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) {
-                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, tint = FetchbirdTokens.Error, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("PURGE", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Storage & Completion Bento
-        item(key = "storage_bento", contentType = "banner") {
+        // Segmented Switcher: Download history | Diagnostics
+        item(key = "activity_segment", contentType = "segment") {
             Surface(
                 color = FetchbirdTokens.SurfaceContainer,
-                shape = RoundedCornerShape(14.dp)
+                shape = FetchBirdShapes.Input,
+                border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("STORAGE THROUGHPUT (VERIFIED)", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(FormatUtils.formatBytes(totalCommittedBytes), style = FetchbirdType.HeadlineLgMobile, color = FetchbirdTokens.OnSurface)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.ArrowUpward, contentDescription = null, tint = FetchbirdTokens.StatusSuccess, modifier = Modifier.size(14.dp))
-                                    Text("100% Integrity", style = FetchbirdType.LabelSm, color = FetchbirdTokens.StatusSuccess)
-                                }
-                            }
-                        }
-                        Box(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(FetchBirdSpacing.Xs),
+                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                ) {
+                    ActivitySegment.entries.forEach { tab ->
+                        val selected = tab == segment
+                        Surface(
+                            color = if (selected) FetchbirdTokens.Surface else FetchbirdTokens.SurfaceContainer,
+                            shape = FetchBirdShapes.Chip,
+                            border = if (selected) BorderStroke(1.dp, FetchbirdTokens.OutlineVariant) else null,
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FetchbirdTokens.SurfaceContainerHigh),
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .heightIn(min = 42.dp)
+                                .clip(FetchBirdShapes.Chip)
+                                .clickable(role = Role.Tab) { segment = tab }
                         ) {
-                            Icon(Icons.Outlined.DonutLarge, contentDescription = null, tint = FetchbirdTokens.Primary)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerLow).padding(8.dp)
-                        ) {
-                            Text("COMMITTED", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${completedItems.size} SAF Files", style = FetchbirdType.LabelMd, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerLow).padding(8.dp)
-                        ) {
-                            Text("FAILED", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${failedItems.size} Tasks", style = FetchbirdType.LabelMd, color = if (failedItems.isEmpty()) FetchbirdTokens.StatusSuccess else FetchbirdTokens.Error, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerLow).padding(8.dp)
-                        ) {
-                            Text("EVENTS", style = FetchbirdType.LabelSm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${events.size} Logged", style = FetchbirdType.LabelMd, color = FetchbirdTokens.SkyAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    style = FetchbirdType.NavLabel,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) FetchbirdTokens.OnSurface else FetchbirdTokens.OnSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Completed Transfers
-        if (filter == ActivityFilter.ALL || filter == ActivityFilter.COMPLETED) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(FetchbirdTokens.StatusSuccess))
-                        Text("Completed & Verified", style = FetchbirdType.HeadlineSm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (segment == ActivitySegment.HISTORY) {
+            // Honest Summary Card
+            item(key = "history_summary", contentType = "summary") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = FetchBirdSpacing.Sm)
+                            ) {
+                                Text(
+                                    text = "Total downloaded",
+                                    style = FetchbirdType.Supporting,
+                                    color = FetchbirdTokens.OnSurfaceVariant
+                                )
+                                Text(
+                                    text = FormatUtils.formatBytes(totalSavedBytes),
+                                    style = FetchbirdType.LargeTitle,
+                                    color = FetchbirdTokens.OnSurface
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(FetchBirdShapes.Badge)
+                                    .background(
+                                        if (verifiedCount > 0) FetchbirdTokens.StatusSuccess.copy(alpha = 0.14f)
+                                        else FetchbirdTokens.SurfaceContainer
+                                    )
+                                    .padding(horizontal = FetchBirdSpacing.Sm, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (verifiedCount > 0) Icons.Outlined.VerifiedUser else Icons.Outlined.History,
+                                    contentDescription = null,
+                                    tint = if (verifiedCount > 0) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (verifiedCount == 0) "No files verified yet" else "$verifiedCount verified",
+                                    style = FetchbirdType.Supporting,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (verifiedCount > 0) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                        ) {
+                            MetricCard(
+                                label = "Completed",
+                                value = "${completedAll.size}",
+                                valueColor = FetchbirdTokens.OnSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricCard(
+                                label = "Failed",
+                                value = "${failedAll.size}",
+                                valueColor = if (failedAll.isNotEmpty()) FetchbirdTokens.Error else FetchbirdTokens.OnSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricCard(
+                                label = "Verified",
+                                value = "$verifiedCount",
+                                valueColor = if (verifiedCount > 0) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
-                    Text("${completedItems.size} FILES", style = FetchbirdType.LabelSm, color = FetchbirdTokens.Outline, maxLines = 1)
                 }
             }
 
-            if (completedItems.isEmpty()) {
-                item {
-                    Surface(color = FetchbirdTokens.SurfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
-                        Text(
-                            text = "No completed transfers yet.",
-                            style = FetchbirdType.BodySm,
-                            color = FetchbirdTokens.OnSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp)
+            item(key = "history_search", contentType = "search") {
+                SearchField(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Search download history"
+                )
+            }
+
+            item(key = "history_filters", contentType = "chips") {
+                FilterChipGroup(
+                    items = filterChips,
+                    selected = historyFilter,
+                    onSelect = { historyFilter = it }
+                )
+            }
+
+            if (groupedHistory.isEmpty()) {
+                item(key = "history_empty", contentType = "empty") {
+                    if (allHistoryItems.isEmpty()) {
+                        EmptyState(
+                            title = "No download history yet",
+                            description = "Finished, failed, and canceled downloads will appear here once transfers run.",
+                            icon = Icons.Outlined.FolderOpen
+                        )
+                    } else {
+                        EmptyState(
+                            title = "No matching history",
+                            description = "No completed or failed downloads match your current search or filter.",
+                            icon = Icons.Outlined.Search,
+                            primaryActionLabel = "Clear filters",
+                            onPrimaryAction = {
+                                searchQuery = ""
+                                historyFilter = HistoryFilter.ALL
+                            }
                         )
                     }
                 }
             } else {
-                items(completedItems, key = { "c_${it.id}" }, contentType = { "completed_card" }) { item ->
-                    Surface(
-                        color = FetchbirdTokens.SurfaceContainer,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenDetail(item.id) }
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(FetchbirdTokens.SurfaceContainerHigh),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Outlined.Album, contentDescription = null, tint = FetchbirdTokens.Primary)
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = item.displayName,
-                                            style = FetchbirdType.LabelLg,
-                                            color = FetchbirdTokens.OnSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                        )
-                                        StatusBadge("VERIFIED", FetchbirdTokens.StatusSuccess, FetchbirdTokens.StatusSuccess.copy(alpha = 0.15f))
-                                    }
-                                    Text(
-                                        text = "${FormatUtils.formatBytes(item.totalBytes)} • ${item.workerCount} Chunks • ${FormatUtils.formatShortTime(item.completedAt ?: item.updatedAt)}",
-                                        style = FetchbirdType.BodySm,
-                                        color = FetchbirdTokens.OnSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (!item.checksumComputed.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(FetchbirdTokens.SurfaceContainerLow)
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Outlined.Lock, contentDescription = null, tint = FetchbirdTokens.StatusSuccess, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "SHA-256: ${item.checksumComputed}",
-                                            style = FetchbirdType.LabelSm,
-                                            color = FetchbirdTokens.OnSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    CompactIconAction(
-                                        onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("SHA-256", item.checksumComputed))
-                                            Toast.makeText(context, "SHA-256 copied", Toast.LENGTH_SHORT).show()
-                                        },
-                                        contentDescription = "Copy Hash",
-                                        icon = Icons.Outlined.ContentCopy,
-                                        tint = FetchbirdTokens.Primary,
-                                        size = 28.dp,
-                                        iconSize = 14.dp,
-                                        containerColor = Color.Transparent
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Button(
-                                    onClick = {
-                                        item.finalFileUri?.let { uriStr ->
-                                            runCatching {
-                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(Uri.parse(uriStr), item.contentType ?: "*/*")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(intent)
-                                            }.onFailure {
-                                                Toast.makeText(context, "No viewer app for this file type", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.SurfaceContainerHigh, contentColor = FetchbirdTokens.Primary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Outlined.Launch, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("OPEN", style = FetchbirdType.LabelSm)
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Button(
-                                    onClick = {
-                                        item.finalFileUri?.let { uriStr ->
-                                            runCatching {
-                                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = item.contentType ?: "*/*"
-                                                    putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(Intent.createChooser(intent, "Share ${item.displayName}"))
-                                            }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.SurfaceContainerHigh, contentColor = FetchbirdTokens.SkyAccent),
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("SHARE", style = FetchbirdType.LabelSm)
-                                }
-                            }
-                        }
+                groupedHistory.forEach { (dateLabel, groupItems) ->
+                    item(key = "hdr_$dateLabel", contentType = "section_header") {
+                        SectionHeader(title = dateLabel)
                     }
-                }
-            }
-        }
-
-        // Failed & Interrupted
-        if ((filter == ActivityFilter.ALL || filter == ActivityFilter.FAILED) && failedItems.isNotEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Failed & Interrupted", style = FetchbirdType.HeadlineSm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                    StatusBadge("${failedItems.size} REQUIRES ACTION", FetchbirdTokens.Error, FetchbirdTokens.ErrorContainer.copy(alpha = 0.4f))
-                }
-            }
-            items(failedItems, key = { "f_${it.id}" }, contentType = { "failed_card" }) { item ->
-                Surface(
-                    color = FetchbirdTokens.SurfaceContainerLow,
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Warning, contentDescription = null, tint = FetchbirdTokens.Error)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(item.displayName, style = FetchbirdType.LabelLg, color = FetchbirdTokens.OnSurface, modifier = Modifier.weight(1f).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            StatusBadge(item.errorCode ?: item.status.name, FetchbirdTokens.Error, FetchbirdTokens.ErrorContainer.copy(alpha = 0.4f))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(FetchbirdTokens.SurfaceContainerLowest)
-                                .padding(10.dp)
-                        ) {
-                            Text(
-                                text = item.errorMessage ?: "Transfer interrupted; partial chunks preserved in staging.",
-                                style = FetchbirdType.BodySm,
-                                color = FetchbirdTokens.OnSurface
+                    items(groupItems, key = { "hist_${it.id}" }, contentType = { "history_item" }) { item ->
+                        if (item.status == DownloadStatus.COMPLETED) {
+                            CompletedHistoryCard(
+                                item = item,
+                                onOpenDetail = { onOpenDetail(item.id) },
+                                onOpenFile = {
+                                    item.finalFileUri?.let { uriStr ->
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(Uri.parse(uriStr), item.contentType ?: "*/*")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(intent)
+                                        }.onFailure {
+                                            Toast.makeText(context, "No viewer app found for this file type", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onShareFile = {
+                                    item.finalFileUri?.let { uriStr ->
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = item.contentType ?: "*/*"
+                                                putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share ${item.displayName}"))
+                                        }
+                                    }
+                                },
+                                onCopyChecksum = { hash ->
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("SHA-256", hash))
+                                    Toast.makeText(context, "SHA-256 copied", Toast.LENGTH_SHORT).show()
+                                },
+                                onRequestDelete = { pendingDeleteItem = item }
+                            )
+                        } else {
+                            FailedHistoryCard(
+                                item = item,
+                                onOpenDetail = { onOpenDetail(item.id) },
+                                onRetry = { onRetryItem(item.id) },
+                                onRequestDelete = { pendingDeleteItem = item }
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onRetryItem(item.id) },
-                                colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.Primary, contentColor = FetchbirdTokens.OnPrimary),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(36.dp)
-                            ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("RETRY", style = FetchbirdType.LabelSm)
-                            }
-                            Button(
-                                onClick = { onDeleteItem(item.id) },
-                                colors = ButtonDefaults.buttonColors(containerColor = FetchbirdTokens.SurfaceContainerHigh, contentColor = FetchbirdTokens.Error),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(36.dp)
-                            ) {
-                                Icon(Icons.Outlined.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("DISCARD", style = FetchbirdType.LabelSm)
-                            }
-                        }
                     }
                 }
             }
-        }
-
-        // Engine Event Log Bus Accordion
-        if (filter == ActivityFilter.ALL || filter == ActivityFilter.EVENTS) {
-            item {
-                Surface(
-                    color = FetchbirdTokens.SurfaceContainerLow,
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        } else {
+            // Diagnostics Segment
+            item(key = "diag_header", contentType = "diag_header") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { expandLogs = !expandLogs },
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Terminal, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Engine Diagnostic & Protocol Events", style = FetchbirdType.HeadlineSm, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Text("Rust Core Event Bus (${events.size} entries)", style = FetchbirdType.LabelSm, color = FetchbirdTokens.TealBase, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = FetchBirdSpacing.Sm)
+                            ) {
+                                Text(
+                                    text = "Diagnostic logs",
+                                    style = FetchbirdType.SectionHeading,
+                                    color = FetchbirdTokens.OnSurface
+                                )
+                                Text(
+                                    text = if (events.isEmpty()) "No local engine events recorded yet"
+                                    else "${events.size} events stored locally on device",
+                                    style = FetchbirdType.Supporting,
+                                    color = FetchbirdTokens.OnSurfaceVariant
+                                )
                             }
-                            Icon(
-                                imageVector = Icons.Outlined.ExpandMore,
-                                contentDescription = if (expandLogs) "Collapse logs" else "Expand logs",
-                                tint = FetchbirdTokens.OnSurfaceVariant,
-                                modifier = Modifier.rotate(if (expandLogs) 180f else 0f)
+                            StatusIndicator(
+                                text = "Local only",
+                                textColor = FetchbirdTokens.Primary,
+                                containerColor = FetchbirdTokens.PrimaryContainer
                             )
                         }
 
-                        if (expandLogs) {
-                            val recentEvents = remember(events) { events.take(8) }
-                            recentEvents.forEach { ev ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(FetchbirdTokens.SurfaceContainerLowest)
-                                        .padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                            Text("[${FormatUtils.formatTimeOfDay(ev.occurredAt)}]", style = FetchbirdType.LabelSm, color = FetchbirdTokens.SkyAccent, maxLines = 1)
-                                            StatusBadge(ev.eventType, FetchbirdTokens.Primary, FetchbirdTokens.Primary.copy(alpha = 0.14f))
-                                        }
-                                        Text(ev.domain, style = FetchbirdType.LabelSm, color = FetchbirdTokens.Outline, maxLines = 1)
-                                    }
-                                    Text(ev.messageRedacted, style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurface)
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                        ) {
+                            PrimaryButton(
+                                text = "Full viewer & export",
+                                onClick = onOpenDiagnostics,
+                                icon = Icons.Outlined.Terminal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = { showClearLogsConfirm = true },
+                                enabled = events.isNotEmpty(),
+                                shape = FetchBirdShapes.Button,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (events.isNotEmpty()) FetchbirdTokens.OutlineVariant
+                                    else FetchbirdTokens.OutlineVariant.copy(alpha = 0.4f)
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = FetchbirdTokens.Error,
+                                    disabledContentColor = FetchbirdTokens.Outline
+                                ),
+                                modifier = Modifier.heightIn(min = FetchBirdDimensions.ButtonHeight)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteSweep,
+                                    contentDescription = "Clear diagnostic logs",
+                                    modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clear", style = FetchbirdType.ButtonLabel)
                             }
                         }
                     }
+                }
+            }
+
+            if (events.isEmpty()) {
+                item(key = "diag_empty", contentType = "empty") {
+                    EmptyState(
+                        title = "No diagnostic events",
+                        description = "Download engine activity, connection checks, and transfer errors will be logged here for troubleshooting.",
+                        icon = Icons.Outlined.Terminal
+                    )
+                }
+            } else {
+                item(key = "diag_recent_hdr", contentType = "header") {
+                    SectionHeader(
+                        title = "Recent events",
+                        supportingText = "Tap an entry to inspect technical details"
+                    )
+                }
+                items(events.take(25), key = { "ev_${it.id}" }, contentType = { "diag_event" }) { ev ->
+                    DiagnosticEventRowCard(event = ev)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletedHistoryCard(
+    item: DownloadItem,
+    onOpenDetail: () -> Unit,
+    onOpenFile: () -> Unit,
+    onShareFile: () -> Unit,
+    onCopyChecksum: (String) -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    FetchBirdCard(
+        contentPadding = PaddingValues(FetchBirdSpacing.Lg),
+        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenDetail)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Sm)
+                ) {
+                    Text(
+                        text = item.displayName,
+                        style = FetchbirdType.ItemTitle,
+                        color = FetchbirdTokens.OnSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${FormatUtils.formatBytes(item.totalBytes ?: item.downloadedBytes)} · ${FormatUtils.formatShortTime(item.completedAt ?: item.updatedAt)}",
+                        style = FetchbirdType.Supporting,
+                        color = FetchbirdTokens.OnSurfaceVariant
+                    )
+                }
+
+                val hasChecksum = !item.checksumComputed.isNullOrBlank()
+                StatusIndicator(
+                    text = if (hasChecksum) "Verified" else "Completed",
+                    textColor = FetchbirdTokens.StatusSuccess,
+                    containerColor = FetchbirdTokens.StatusSuccess.copy(alpha = 0.14f),
+                    icon = Icons.Outlined.CheckCircle
+                )
+            }
+
+            if (!item.checksumComputed.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(FetchBirdShapes.Chip)
+                        .background(FetchbirdTokens.SurfaceContainer)
+                        .padding(start = FetchBirdSpacing.Sm, end = FetchBirdSpacing.Xs, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = FetchbirdTokens.StatusSuccess,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "SHA-256 ${item.checksumComputed}",
+                            style = FetchbirdType.MonoLog,
+                            color = FetchbirdTokens.OnSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { onCopyChecksum(item.checksumComputed) },
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy SHA-256 checksum",
+                            tint = FetchbirdTokens.Primary,
+                            modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onRequestDelete,
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = FetchbirdTokens.OnSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Remove", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                    SecondaryButton(
+                        text = "Share",
+                        onClick = onShareFile,
+                        enabled = item.finalFileUri != null,
+                        icon = Icons.Outlined.Share
+                    )
+                    PrimaryButton(
+                        text = "Open",
+                        onClick = onOpenFile,
+                        enabled = item.finalFileUri != null,
+                        icon = Icons.AutoMirrored.Outlined.Launch
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedHistoryCard(
+    item: DownloadItem,
+    onOpenDetail: () -> Unit,
+    onRetry: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val isCanceled = item.status == DownloadStatus.CANCELED
+    FetchBirdCard(
+        contentPadding = PaddingValues(FetchBirdSpacing.Lg),
+        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenDetail)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Sm)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (isCanceled) FetchbirdTokens.OnSurfaceVariant else FetchbirdTokens.Error,
+                        modifier = Modifier.size(FetchBirdIconSizes.Md)
+                    )
+                    Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+                    Text(
+                        text = item.displayName,
+                        style = FetchbirdType.ItemTitle,
+                        color = FetchbirdTokens.OnSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                StatusIndicator(
+                    text = if (isCanceled) "Canceled" else "Failed",
+                    textColor = if (isCanceled) FetchbirdTokens.OnSurfaceVariant else FetchbirdTokens.OnErrorContainer,
+                    containerColor = if (isCanceled) FetchbirdTokens.SurfaceContainer else FetchbirdTokens.ErrorContainer
+                )
+            }
+
+            Text(
+                text = item.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: if (isCanceled) "Canceled before completion." else "Download was interrupted. You can retry from saved progress.",
+                style = FetchbirdType.Supporting,
+                color = FetchbirdTokens.OnSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+            ) {
+                PrimaryButton(
+                    text = "Retry",
+                    onClick = onRetry,
+                    icon = Icons.Outlined.Refresh,
+                    modifier = Modifier.weight(1f)
+                )
+                SecondaryButton(
+                    text = "Delete",
+                    onClick = onRequestDelete,
+                    icon = Icons.Outlined.DeleteOutline,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticEventRowCard(event: TransferEventItem) {
+    var expanded by remember(event.id) { mutableStateOf(false) }
+    val (lvlLabel, lvlFg, lvlBg) = when (event.level) {
+        EventLevel.ERROR -> Triple("Error", FetchbirdTokens.OnErrorContainer, FetchbirdTokens.ErrorContainer)
+        EventLevel.WARN -> Triple("Warning", FetchbirdTokens.StatusWarning, FetchbirdTokens.StatusWarning.copy(alpha = 0.14f))
+        EventLevel.INFO -> Triple("Info", FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer)
+        EventLevel.DEBUG -> Triple("Debug", FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainer)
+    }
+
+    FetchBirdCard(
+        contentPadding = PaddingValues(FetchBirdSpacing.Lg),
+        modifier = Modifier.clickable(role = Role.Button) { expanded = !expanded }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Sm)
+                ) {
+                    StatusIndicator(text = lvlLabel, textColor = lvlFg, containerColor = lvlBg)
+                    Text(
+                        text = DiagnosticEventFormatter.formatDomain(event.domain),
+                        style = FetchbirdType.Supporting,
+                        color = FetchbirdTokens.OnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = FormatUtils.formatShortTime(event.occurredAt),
+                        style = FetchbirdType.MonoMetricSm,
+                        color = FetchbirdTokens.OnSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Hide details" else "Show details",
+                        tint = FetchbirdTokens.OnSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = DiagnosticEventFormatter.formatEventTitle(event.eventType),
+                style = FetchbirdType.ItemTitle,
+                color = FetchbirdTokens.OnSurface
+            )
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = FetchBirdSpacing.Xs)
+                        .clip(FetchBirdShapes.Chip)
+                        .background(FetchbirdTokens.SurfaceContainer)
+                        .padding(FetchBirdSpacing.Md),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${event.eventType} · ${FormatUtils.formatTimeOfDay(event.occurredAt)}",
+                        style = FetchbirdType.MonoLog,
+                        color = FetchbirdTokens.Primary
+                    )
+                    Text(
+                        text = event.messageRedacted,
+                        style = FetchbirdType.MonoLog,
+                        color = FetchbirdTokens.OnSurface
+                    )
                 }
             }
         }

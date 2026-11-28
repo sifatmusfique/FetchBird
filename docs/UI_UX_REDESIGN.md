@@ -12,7 +12,7 @@ This document tracks incremental execution and verification across Phases 1–9.
 | **Phase 2** | Fonts, centralized tokens, `ThemeMode`, `FetchBird` branding, docs | Complete (Verified) | 19/19 unit tests pass (`ThemePreferenceTest` + 4 existing suites); APK installed & Light/Dark screenshots verified on `24069RA21C` (`86595ab9`) |
 | **Phase 3** | Shared components, top app bar, bottom navigation, scaffold | Complete (Verified) | 19/19 unit tests pass; installed on `24069RA21C` (`86595ab9`), Light & Dark screenshots inspected (header, overflow menu, Material 3 `NavigationBar`, empty-state FAB hiding) |
 | **Phase 4** | Downloads home screen redesign | Complete (Verified) | 19/19 unit tests pass; APK installed on `24069RA21C` (`86595ab9`), Light & Dark Downloads screenshots verified (`phase4_downloads_light.png`, `phase4_downloads_dark.png`) |
-| **Phase 5** | Queue screen redesign | Pending | — |
+| **Phase 5** | Queue screen redesign | Complete (Verified) | 19/19 unit tests pass; installed on `24069RA21C` (`86595ab9`), Light, Dark, and expanded Queue settings screenshots verified (`phase5_queue_light.png`, `phase5_queue_dark.png`, `phase5_queue_expanded_dark.png`) |
 | **Phase 6** | Activity history & Diagnostics split | Pending | — |
 | **Phase 7** | Settings screen restructuring & dialogs | Pending | — |
 | **Phase 8** | Secondary screens, Share overlay, Add download & UX polish | Pending | — |
@@ -41,3 +41,10 @@ This document tracks incremental execution and verification across Phases 1–9.
 - **Network Status Formatting**: Added `displayLabel` to `NetworkStatus` in [NetworkConnectivityMonitor.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/network/NetworkConnectivityMonitor.kt) (`"Wi-Fi connected"`, `"Ethernet connected"`, `"Mobile data"`, `"Offline"`), keeping `transportLabel` intact.
 - **Downloads Home Redesign**: Rebuilt [DownloadsHomeScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/DownloadsHomeScreen.kt) using `FetchBirdCard`, `SearchField` with sort menu (`Newest first`, `Name (A–Z)`, `Largest first`, `Fastest first`), high-contrast `FilterChipGroup` (including `Failed` alert chip), real speed/connection overview card (hiding idle sparklines), distinct library vs filtered empty states, contextual card primary actions + `MoreVert` overflow menu (`Details`, `Copy link`, `Cancel`, `Delete` with `ConfirmationDialog`).
 - **Visual Verification (`86595ab9`)**: Light (`phase4_downloads_light.png`) and Dark (`phase4_downloads_dark.png`) verified clean with zero crashes (`19/19` unit tests passing), crisp `All 0` badge contrast in Light mode, clean spacing, and readable typography.
+
+---
+
+## Phase 5 Notes
+- **Queue Layout & Task Priority**: Reordered [QueueManagementScreen.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/screens/QueueManagementScreen.kt) so summary metrics, disabled-aware controls (`Start queue`, `Pause all`, `Clear completed` backed by `ConfirmationDialog` matching `clearCompletedAndCanceled()` semantics), and the prioritized `Queue order` list appear above collapsible `Queue settings`.
+- **Accessible Settings Controls**: Replaced legacy compact buttons and checkboxes with a 48dp `-`/`+` concurrency stepper (range 1–4 preserved) and `SettingsToggleRow` switches inside `SettingsGroup`.
+- **Visual Verification (`86595ab9`)**: Light (`phase5_queue_light.png`), Dark (`phase5_queue_dark.png`), and expanded settings (`phase5_queue_expanded_dark.png`) screenshots verified with zero clipping and clean contrast.

@@ -1,5 +1,6 @@
 package org.fetchbird.android.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,37 +10,56 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,140 +77,205 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.HorizontalDivider
 import org.fetchbird.android.R
 import org.fetchbird.android.ui.navigation.FetchbirdRoutes
+import org.fetchbird.android.ui.theme.FetchBirdDimensions
+import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdShapes
+import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
 
 @Composable
 fun FetchbirdMainTopBar(
-    subtitle: String,
+    activeRoute: String,
+    screenTitle: String,
     isOnline: Boolean,
-    isDarkTheme: Boolean = true,
-    onToggleTheme: () -> Unit = {},
     onOpenBrowser: () -> Unit,
+    onOpenBatchImport: () -> Unit,
+    onOpenScheduledRules: () -> Unit,
+    onOpenAuthVault: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenOnboarding: () -> Unit
 ) {
+    var overflowExpanded by remember { mutableStateOf(false) }
+
     Surface(
-        color = FetchbirdTokens.Surface,
+        color = FetchbirdTokens.Background,
         tonalElevation = 0.dp
     ) {
         Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(64.dp)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .heightIn(min = FetchBirdDimensions.TopBarHeight)
+                    .padding(start = FetchBirdSpacing.Lg, end = FetchBirdSpacing.Sm),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_fetchbird_brand),
-                    contentDescription = "Fetchbird Brand Icon",
-                    contentScale = ContentScale.Fit,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Sm)
+                ) {
+                    if (activeRoute == FetchbirdRoutes.DOWNLOADS_HOME) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_fetchbird_brand),
+                            contentDescription = "FetchBird",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = "FetchBird",
                             style = FetchbirdType.BrandWordmark,
                             color = FetchbirdTokens.OnSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(FetchbirdTokens.SurfaceContainerHigh)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        Text(
+                            text = screenTitle,
+                            style = FetchbirdType.ScreenTitle,
+                            color = FetchbirdTokens.OnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                    }
+
+                    if (!isOnline) {
+                        Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+                        StatusIndicator(
+                            text = "Offline",
+                            textColor = FetchbirdTokens.StatusWarning,
+                            containerColor = FetchbirdTokens.StatusWarning.copy(alpha = 0.14f),
+                            icon = Icons.Outlined.WifiOff
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when (activeRoute) {
+                        FetchbirdRoutes.DOWNLOADS_HOME -> {
+                            IconButton(
+                                onClick = onOpenBrowser,
+                                modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Language,
+                                    contentDescription = "Web media browser",
+                                    tint = FetchbirdTokens.OnSurfaceVariant,
+                                    modifier = Modifier.size(FetchBirdIconSizes.Lg)
+                                )
+                            }
+                        }
+                        FetchbirdRoutes.QUEUE_MANAGEMENT -> {
+                            IconButton(
+                                onClick = onOpenScheduledRules,
+                                modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = "Scheduled downloads",
+                                    tint = FetchbirdTokens.OnSurfaceVariant,
+                                    modifier = Modifier.size(FetchBirdIconSizes.Lg)
+                                )
+                            }
+                        }
+                        FetchbirdRoutes.ACTIVITY_HISTORY -> {
+                            IconButton(
+                                onClick = onOpenDiagnostics,
+                                modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Terminal,
+                                    contentDescription = "Diagnostic logs",
+                                    tint = FetchbirdTokens.OnSurfaceVariant,
+                                    modifier = Modifier.size(FetchBirdIconSizes.Lg)
+                                )
+                            }
+                        }
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { overflowExpanded = true },
+                            modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isOnline) FetchbirdTokens.StatusSuccess
-                                        else FetchbirdTokens.StatusWarning
-                                    )
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "More options",
+                                tint = FetchbirdTokens.OnSurfaceVariant,
+                                modifier = Modifier.size(FetchBirdIconSizes.Lg)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isOnline) "ONL" else "OFF",
-                                style = FetchbirdType.LabelSm,
-                                color = if (isOnline) FetchbirdTokens.Primary else FetchbirdTokens.StatusWarning,
-                                maxLines = 1,
-                                softWrap = false
+                        }
+                        DropdownMenu(
+                            expanded = overflowExpanded,
+                            onDismissRequest = { overflowExpanded = false },
+                            containerColor = FetchbirdTokens.Surface
+                        ) {
+                            if (activeRoute != FetchbirdRoutes.DOWNLOADS_HOME) {
+                                DropdownMenuItem(
+                                    text = { Text("Web media browser", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = { Icon(Icons.Outlined.Language, contentDescription = null, tint = FetchbirdTokens.Primary) },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenBrowser()
+                                    }
+                                )
+                            }
+                            if (activeRoute == FetchbirdRoutes.DOWNLOADS_HOME) {
+                                DropdownMenuItem(
+                                    text = { Text("Batch import", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, tint = FetchbirdTokens.Primary) },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenBatchImport()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Saved logins & cookies", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant) },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenAuthVault()
+                                    }
+                                )
+                            }
+                            if (activeRoute != FetchbirdRoutes.ACTIVITY_HISTORY) {
+                                DropdownMenuItem(
+                                    text = { Text("Diagnostic logs", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = { Icon(Icons.Outlined.Terminal, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant) },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenDiagnostics()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Background permissions", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                leadingIcon = { Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant) },
+                                onClick = {
+                                    overflowExpanded = false
+                                    onOpenOnboarding()
+                                }
                             )
                         }
                     }
-                    Text(
-                        text = subtitle,
-                        style = FetchbirdType.LabelSm,
-                        color = FetchbirdTokens.OnSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactIconAction(
-                    onClick = onToggleTheme,
-                    contentDescription = if (isDarkTheme) "Switch to White Mode" else "Switch to Dark Mode",
-                    icon = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                    tint = if (isDarkTheme) FetchbirdTokens.StatusWarning else FetchbirdTokens.Primary,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    containerColor = FetchbirdTokens.SurfaceContainer
-                )
-                CompactIconAction(
-                    onClick = onOpenBrowser,
-                    contentDescription = "Browser & Media Sniffer",
-                    icon = Icons.Outlined.Language,
-                    tint = FetchbirdTokens.Secondary,
-                    size = 36.dp,
-                    iconSize = 19.dp,
-                    containerColor = FetchbirdTokens.SurfaceContainer
-                )
-                CompactIconAction(
-                    onClick = onOpenDiagnostics,
-                    contentDescription = "Diagnostic Logs",
-                    icon = Icons.Outlined.Terminal,
-                    tint = FetchbirdTokens.OnSurfaceVariant,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    containerColor = FetchbirdTokens.SurfaceContainer
-                )
-                CompactIconAction(
-                    onClick = onOpenOnboarding,
-                    contentDescription = "Permissions & Setup",
-                    icon = Icons.Outlined.Person,
-                    tint = FetchbirdTokens.OnPrimary,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    containerColor = FetchbirdTokens.Primary
-                )
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.2f))
+            HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
         }
     }
 }
@@ -202,59 +287,55 @@ fun FetchbirdStackTopBar(
     trailing: @Composable (() -> Unit)? = null
 ) {
     Surface(
-        color = FetchbirdTokens.Surface
+        color = FetchbirdTokens.Background,
+        tonalElevation = 0.dp
     ) {
         Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(64.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .heightIn(min = FetchBirdDimensions.TopBarHeight)
+                    .padding(start = FetchBirdSpacing.Xs, end = FetchBirdSpacing.Md),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Go back",
-                        tint = FetchbirdTokens.OnSurface
-                    )
-                }
-                Image(
-                    painter = painterResource(id = R.drawable.ic_fetchbird_brand),
-                    contentDescription = "Fetchbird Brand Icon",
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = title,
-                    style = FetchbirdType.HeadlineSm,
-                    color = FetchbirdTokens.OnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (trailing != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(end = 4.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Sm)
                 ) {
-                    trailing()
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Navigate back",
+                            tint = FetchbirdTokens.OnSurface
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(FetchBirdSpacing.Xs))
+                    Text(
+                        text = title,
+                        style = FetchbirdType.ScreenTitle,
+                        color = FetchbirdTokens.OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
+                if (trailing != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                    ) {
+                        trailing()
+                    }
                 }
             }
-        }
-        HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.2f))
+            HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
         }
     }
 }
@@ -262,7 +343,8 @@ fun FetchbirdStackTopBar(
 private data class BottomNavTab(
     val route: String,
     val label: String,
-    val icon: ImageVector
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
 )
 
 @Composable
@@ -271,67 +353,70 @@ fun FetchbirdBottomNavBar(
     onNavigate: (String) -> Unit
 ) {
     val tabs = listOf(
-        BottomNavTab(FetchbirdRoutes.DOWNLOADS_HOME, "DOWNLOADS", Icons.Outlined.Download),
-        BottomNavTab(FetchbirdRoutes.QUEUE_MANAGEMENT, "QUEUE", Icons.AutoMirrored.Outlined.FormatListBulleted),
-        BottomNavTab(FetchbirdRoutes.ACTIVITY_HISTORY, "ACTIVITY", Icons.Outlined.History),
-        BottomNavTab(FetchbirdRoutes.SETTINGS, "SETTINGS", Icons.Outlined.Settings)
+        BottomNavTab(
+            route = FetchbirdRoutes.DOWNLOADS_HOME,
+            label = "Downloads",
+            selectedIcon = Icons.Filled.Download,
+            unselectedIcon = Icons.Outlined.Download
+        ),
+        BottomNavTab(
+            route = FetchbirdRoutes.QUEUE_MANAGEMENT,
+            label = "Queue",
+            selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
+            unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
+        ),
+        BottomNavTab(
+            route = FetchbirdRoutes.ACTIVITY_HISTORY,
+            label = "Activity",
+            selectedIcon = Icons.Filled.History,
+            unselectedIcon = Icons.Outlined.History
+        ),
+        BottomNavTab(
+            route = FetchbirdRoutes.SETTINGS,
+            label = "Settings",
+            selectedIcon = Icons.Filled.Settings,
+            unselectedIcon = Icons.Outlined.Settings
+        )
     )
-    Surface(
-        color = FetchbirdTokens.Surface
-    ) {
-        Column {
-            HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.2f))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .height(74.dp)
-                .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
+
+    Column {
+        HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
+        NavigationBar(
+            containerColor = FetchbirdTokens.Surface,
+            tonalElevation = 0.dp,
+            windowInsets = NavigationBarDefaults.windowInsets
         ) {
             tabs.forEach { tab ->
                 val selected = currentRoute == tab.route
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onNavigate(tab.route) }
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(48.dp)
-                            .height(28.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) FetchbirdTokens.Primary.copy(alpha = 0.14f)
-                                else Color.Transparent
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onNavigate(tab.route) },
+                    icon = {
                         Icon(
-                            imageVector = tab.icon,
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = tab.label,
-                            tint = if (selected) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(FetchBirdIconSizes.Lg)
                         )
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        style = FetchbirdType.LabelSm,
-                        color = if (selected) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                    },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            style = FetchbirdType.NavLabel,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    alwaysShowLabel = true,
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = FetchbirdTokens.Primary,
+                        selectedTextColor = FetchbirdTokens.Primary,
+                        indicatorColor = FetchbirdTokens.PrimaryContainer,
+                        unselectedIconColor = FetchbirdTokens.OnSurfaceVariant,
+                        unselectedTextColor = FetchbirdTokens.OnSurfaceVariant
                     )
-                }
+                )
             }
-        }
         }
     }
 }
@@ -340,15 +425,19 @@ fun FetchbirdBottomNavBar(
 fun FetchbirdAddFab(onClick: () -> Unit) {
     FloatingActionButton(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = FetchBirdShapes.Card,
         containerColor = FetchbirdTokens.Primary,
         contentColor = FetchbirdTokens.OnPrimary,
+        elevation = FloatingActionButtonDefaults.elevation(
+            defaultElevation = 2.dp,
+            pressedElevation = 4.dp
+        ),
         modifier = Modifier.size(56.dp)
     ) {
         Icon(
             imageVector = Icons.Outlined.Add,
-            contentDescription = "Add Download",
-            modifier = Modifier.size(28.dp)
+            contentDescription = "Add download",
+            modifier = Modifier.size(FetchBirdIconSizes.Lg)
         )
     }
 }
@@ -367,18 +456,28 @@ fun CompactIconAction(
 ) {
     Box(
         modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(containerColor)
+            .defaultMinSize(
+                minWidth = FetchBirdDimensions.MinTouchTarget,
+                minHeight = FetchBirdDimensions.MinTouchTarget
+            )
+            .clip(FetchBirdShapes.Button)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(iconSize)
-        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(shape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
@@ -390,15 +489,15 @@ fun StatusBadge(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(FetchBirdShapes.Badge)
             .background(containerColor)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = FetchBirdSpacing.Sm, vertical = 3.dp)
     ) {
         Text(
             text = text,
-            style = FetchbirdType.LabelSm,
+            style = FetchbirdType.Supporting,
             color = textColor,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -503,51 +602,63 @@ fun FetchbirdToggleRow(
     leadingIcon: ImageVector? = null,
     leadingTint: Color = FetchbirdTokens.Primary
 ) {
-    Row(
+    Surface(
+        color = FetchbirdTokens.Surface,
+        shape = FetchBirdShapes.Button,
+        border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(FetchbirdTokens.SurfaceContainerLow)
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .heightIn(min = 56.dp)
+            .clip(FetchBirdShapes.Button)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
     ) {
         Row(
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (leadingIcon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(FetchbirdTokens.SurfaceContainerHighest),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = leadingTint,
-                        modifier = Modifier.size(18.dp)
-                    )
+            Row(
+                modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Md),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (leadingIcon != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(FetchBirdShapes.Chip)
+                            .background(FetchbirdTokens.SurfaceContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = leadingIcon,
+                            contentDescription = null,
+                            tint = leadingTint,
+                            modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(FetchBirdSpacing.Md))
                 }
-                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(text = title, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                    Text(text = subtitle, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                }
             }
-            Column {
-                Text(text = title, style = FetchbirdType.BodyMd, color = FetchbirdTokens.OnSurface, fontWeight = FontWeight.Medium)
-                Text(text = subtitle, style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
-            }
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = FetchbirdTokens.OnPrimary,
-                checkedTrackColor = FetchbirdTokens.Primary,
-                uncheckedThumbColor = FetchbirdTokens.Outline,
-                uncheckedTrackColor = FetchbirdTokens.SurfaceContainerHighest
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = FetchbirdTokens.OnPrimary,
+                    checkedTrackColor = FetchbirdTokens.Primary,
+                    uncheckedThumbColor = FetchbirdTokens.OnSurfaceVariant,
+                    uncheckedTrackColor = FetchbirdTokens.SurfaceContainerHigh
+                )
             )
-        )
+        }
     }
 }

@@ -40,6 +40,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.fetchbird.android.FetchBirdApp
 import org.fetchbird.android.domain.model.DownloadStatus
@@ -209,24 +211,24 @@ private fun FetchbirdAppRoot(
         FetchbirdRoutes.QUEUE_MANAGEMENT -> "Queue"
         FetchbirdRoutes.ACTIVITY_HISTORY -> "Activity"
         FetchbirdRoutes.SETTINGS -> "Settings"
-        else -> "Engine"
+        else -> "FetchBird"
     }
+    val hasDownloads by remember {
+        app.transferEngine.downloadsState.map { it.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsState(initial = app.transferEngine.downloadsState.value.isNotEmpty())
 
     Scaffold(
-        containerColor = FetchbirdTokens.Surface,
+        containerColor = FetchbirdTokens.Background,
         topBar = {
             if (isMainTab) {
                 FetchbirdMainTopBar(
-                    subtitle = tabSubtitle,
+                    activeRoute = activeMainRoute,
+                    screenTitle = tabSubtitle,
                     isOnline = isOnline,
-                    isDarkTheme = useDarkTheme,
-                    onToggleTheme = {
-                        val nextMode = if (useDarkTheme) ThemeMode.LIGHT else ThemeMode.DARK
-                        app.settings.update {
-                            it.copy(themeMode = nextMode, darkThemeEnabled = nextMode == ThemeMode.DARK)
-                        }
-                    },
                     onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
+                    onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
+                    onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+                    onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
                     onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
                     onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) }
                 )
@@ -239,14 +241,20 @@ private fun FetchbirdAppRoot(
                     onNavigate = { route ->
                         val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
                         if (pagerState.currentPage != idx) {
-                            scope.launch { pagerState.scrollToPage(idx) }
+                            scope.launch {
+                                if (kotlin.math.abs(pagerState.currentPage - idx) == 1) {
+                                    pagerState.animateScrollToPage(idx)
+                                } else {
+                                    pagerState.scrollToPage(idx)
+                                }
+                            }
                         }
                     }
                 )
             }
         },
         floatingActionButton = {
-            if (isMainTab && pagerState.currentPage == 0) {
+            if (isMainTab && pagerState.currentPage == 0 && hasDownloads) {
                 FetchbirdAddFab(onClick = {
                     pendingAddUrl = null
                     navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
@@ -270,7 +278,7 @@ private fun FetchbirdAppRoot(
                 composable(FetchbirdRoutes.DOWNLOADS_HOME) {
                     HorizontalPager(
                         state = pagerState,
-                        userScrollEnabled = false,
+                        userScrollEnabled = true,
                         beyondViewportPageCount = 3,
                         key = { it },
                         modifier = Modifier.fillMaxSize()

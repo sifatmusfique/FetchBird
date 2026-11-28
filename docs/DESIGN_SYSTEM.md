@@ -91,3 +91,17 @@ All fonts are bundled locally in `android/app/src/main/res/font/` with zero netw
 - **Icons (`FetchBirdIconSizes`)**: `14.dp` (`Xs`), `16.dp` (`Sm`), `20.dp` (`Md`), `24.dp` (`Lg`), `32.dp` (`Xl`).
 - **Dimensions (`FetchBirdDimensions`)**: `MinTouchTarget = 48.dp`, `TopBarHeight = 64.dp`, `BottomNavHeight = 68.dp`, `ButtonHeight = 48.dp`.
 - **Motion (`FetchBirdMotion`)**: `FastMs = 150`, `NormalMs = 200`, `SlowMs = 250`.
+
+---
+
+## 5. Shared Component Inventory (Phase 3)
+
+Reusable UI primitives live in [FetchBirdDesignComponents.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/components/FetchBirdDesignComponents.kt) and chrome/navigation components live in [FetchbirdComponents.kt](file:///c:/FetchBird/android/app/src/main/java/org/fetchbird/android/ui/components/FetchbirdComponents.kt).
+
+- **Surfaces & Settings**: `FetchBirdCard` (`Surface` + `16.dp` radius + `1.dp` `OutlineVariant` hairline border), `SectionHeader`, `SettingsGroup`, `SettingsDivider`, `SettingsRow`, `SettingsToggleRow` (full-row `toggleable` semantics + Material 3 `Switch`).
+- **Search, Filter & Status**: `SearchField`, `FilterChipItem<T>`, `FilterChipGroup` (sentence-case chips with accessible count badges), `StatusIndicator`, `MetricCard`.
+- **Feedback States & Dialogs**: `EmptyState`, `ErrorState`, `LoadingState`, `ConfirmationDialog`, `PrimaryButton` (`48.dp` min height), `SecondaryButton` (`48.dp` min height).
+- **Navigation & App Chrome**:
+  - `FetchbirdMainTopBar`: Shows bird icon + Manrope `"FetchBird"` wordmark on Downloads tab, Inter `ScreenTitle` on Queue/Activity/Settings, offline pill only when disconnected, and contextual actions + `MoreVert` overflow menu with `48.dp` `IconButton` targets.
+  - `FetchbirdStackTopBar`: Clean secondary destination header with `48.dp` back navigation button and optional action slot.
+  - `FetchbirdBottomNavBar`: Material 3 `NavigationBar` with sentence-case destinations (`Downloads`, `Queue`, `Activity`, `Settings`), Filled/Outlined icons, and `PrimaryContainer` selection indicator integrated with `HorizontalPager`.

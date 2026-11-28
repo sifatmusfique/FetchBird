@@ -130,9 +130,9 @@ fun FetchbirdMainTopBar(
                         Image(
                             painter = painterResource(id = R.drawable.ic_fetchbird_brand),
                             contentDescription = "FetchBird",
-                            contentScale = ContentScale.Fit,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))

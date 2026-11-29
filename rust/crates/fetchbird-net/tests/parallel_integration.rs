@@ -903,8 +903,12 @@ async fn test_disk_write_failure_to_invalid_path() {
     })
     .await;
 
-    // Invalid non-writable path on Windows
-    let invalid_target = PathBuf::from("Z:\\nonexistent_network_drive_xyz\\file.bin");
+    // Point inside a regular file so directory/file creation fails across both Windows and POSIX
+    let dir = std::env::temp_dir().join(format!("fetchbird_parallel_invalid_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let blocker = dir.join("blocker_file");
+    std::fs::write(&blocker, b"x").unwrap();
+    let invalid_target = blocker.join("forbidden").join("file.bin");
     let limits = ConcurrencyLimits {
         max_workers_per_task: 2,
         min_segment_bytes: 100,
@@ -926,6 +930,7 @@ async fn test_disk_write_failure_to_invalid_path() {
         )
         .await;
 
+    let _ = tokio::fs::remove_dir_all(&dir).await;
     assert!(res.is_err());
     match res.unwrap_err() {
         DownloadError::Storage(_) => {}

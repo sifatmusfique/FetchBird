@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a crash, transfer failure, or UI glitch in FetchBird
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please include redacted diagnostic details when available.
+  - type: input
+    id: app_version
+    attributes:
+      label: FetchBird Version
+      description: Version shown in Settings or GitHub Release tag
+      placeholder: e.g. v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: device_info
+    attributes:
+      label: Device & Android Version
+      description: Device model, Android version / API level, and ROM if applicable
+      placeholder: e.g. Redmi Turbo 3, Android 15 (HyperOS)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps to trigger the issue
+      value: |
+        1. Open FetchBird and go to...
+        2. Tap / enter...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted diagnostics / logs
+      description: Paste redacted output from Activity -> Diagnostics or logcat (ensure Bearer tokens/credentials are stripped).
+      render: text

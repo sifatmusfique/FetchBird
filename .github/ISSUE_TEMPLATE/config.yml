@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions (Questions & Ideas)
+    url: https://github.com/sifatmusfique/FetchBird/discussions
+    about: Ask questions, share feedback, or propose architecture ideas before filing an issue.

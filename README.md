@@ -4,72 +4,105 @@
 
 # FetchBird
 
-**Fast, privacy-first Android download manager powered by a multi-connection Rust engine, Jetpack Compose UI, SAF storage, and yt-dlp/FFmpeg media extraction.**
+**Open-source, privacy-first Android download manager powered by a multi-connection Rust engine, Jetpack Compose UI, SAF storage, and yt-dlp/FFmpeg.**
 
-![Android API 29-35](https://img.shields.io/badge/Android-API%2029--35-0F766E?style=flat-square)
-![Rust Edition 2021](https://img.shields.io/badge/Rust-Edition%202021-1F2937?style=flat-square)
-![Kotlin Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20M3-0F766E?style=flat-square)
-![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)
+[![Latest Release](https://img.shields.io/github/v/release/sifatmusfique/FetchBird?label=Release&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases/latest)
+[![GitHub Downloads](https://img.shields.io/github/downloads/sifatmusfique/FetchBird/total?label=Downloads&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
+![Android 10+ (API 29-35)](https://img.shields.io/badge/Android-10%2B%20(API%2029--35)-3DDC84?style=flat-square)
+![Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20UniFFI-1F2937?style=flat-square)
+![Kotlin + Jetpack Compose](https://img.shields.io/badge/UI-Kotlin%20%2B%20Jetpack%20Compose-7F52FF?style=flat-square)
+[![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-16A34A?style=flat-square)](CONTRIBUTING.md)
+
+[Download APK](https://github.com/sifatmusfique/FetchBird/releases/latest) · [Screenshots](#screenshots) · [Features](#key-features) · [Build from Source](#building-from-source) · [Contribute](#contributing)
 
 </div>
 
 ---
 
-## Overview
+## Download
 
-FetchBird pairs a native multi-connection Rust transfer engine (`uniffi` + JNA) with a restrained Material 3 + custom Jetpack Compose interface. It is built for reliable crash-safe resume, strict Android Storage Access Framework (SAF) file ownership, transparent real-time telemetry, and offline-first privacy.
+Grab the signed release APK directly from GitHub Releases:
+
+- **Latest Release:** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
+- **Direct APK (`v0.1.0`):** [`FetchBird-v0.1.0.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.0/FetchBird-v0.1.0.apk)
+- **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
+- **Verify Integrity (SHA-256 for `v0.1.0`):**
+  ```text
+  901cbdfd02a754fc5882a32741ec79a4f0eadd77b0e3b937ca0237792a906d27
+  ```
+
+---
+
+## Screenshots
+
+| Downloads | Clipboard Detection | Queue | Activity | Settings |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/downloads.jpg" alt="FetchBird Downloads screen" width="180" /> | <img src="docs/screenshots/clipboard_detect.jpg" alt="FetchBird Clipboard Detection" width="180" /> | <img src="docs/screenshots/queue.jpg" alt="FetchBird Queue screen" width="180" /> | <img src="docs/screenshots/activity.jpg" alt="FetchBird Activity and Diagnostics" width="180" /> | <img src="docs/screenshots/settings.jpg" alt="FetchBird Settings screen" width="180" /> |
+
+---
+
+## Why FetchBird?
+
+Most mobile download managers trade transparency for ads, opaque closed-source wrappers, or fragile HTTP clients that drop large transfers on flaky networks. FetchBird separates concerns cleanly: **Rust** handles byte-range transfers, HTTP/TLS (`rustls`), staging I/O, and hashing, while **Kotlin + Jetpack Compose** renders a responsive Material 3 interface with zero telemetry, zero trackers, and strict user-controlled Android Storage Access Framework (SAF) file commits.
 
 ## Key Features
 
-- **Multi-Connection Rust Engine** — Native Rust workspace (`fetchbird-core`, `fetchbird-net`, `fetchbird-storage`, `fetchbird-ffi`, `fetchbird-bench`) bridged over UniFFI & JNA with byte-range segmentation, crash-safe SQLite/staging recovery, pause/resume, dynamic range reallocation, configurable speed limits, and optional disk preallocation.
-- **Social & Web Media Extraction** — Integrated `youtubedl-android` (`yt-dlp`) + bundled FFmpeg media extractor alongside an isolated in-app WebView media sniffer (`BrowserSnifferScreen`) for direct video/audio/archive capture.
-- **Modern Material 3 UI & Custom Design System** — Bundled local typography (**Inter** for UI, **Manrope Bold** for branding, **JetBrains Mono** for speeds, hashes, and diagnostic logs), adaptive **System / Light / Dark** themes, 4-tab `HorizontalPager` navigation (**Downloads**, **Queue**, **Activity**, **Settings**), slide-up **New download** sheet, and long-press multi-select batch delete.
-- **Smart Queue & Storage Control** — Prioritized queue scheduling, Wi-Fi-only rules for large files, cellular and low-battery pause toggles, SAF folder commit gate, storage conflict resolution, and SHA-256 checksum verification (`IntegrityVerificationScreen`).
-- **Privacy, Auth & Diagnostics** — Offline-first with zero tracking; encrypted/isolated **Saved logins** (`AuthVaultScreen`), per-origin **Bearer & custom HTTP headers** (`BearerHeadersScreen`), **Android Share sheet** overlay (`ShareOverlayActivity`), batch URL import (`BatchImportScreen`), and redactable diagnostic event viewer with ZIP export (`DiagnosticsViewerScreen`).
+- **Multi-Connection Rust Engine (`uniffi` + JNA)** — Byte-range segmentation (`1–16` parallel connections), crash-safe SQLite WAL & staging recovery, pause/resume, dynamic slow-segment balancing, configurable speed caps, and optional disk preallocation.
+- **Social & Web Media Extraction** — Built-in `youtubedl-android` (`yt-dlp`) + FFmpeg extraction pipeline with one-tap extractor updates in Settings, plus an isolated WebView media sniffer (`BrowserSnifferScreen`) for direct video, audio, and archive links.
+- **Responsive Material 3 UI** — Bundled local **Inter**, **Manrope Bold**, and **JetBrains Mono** typography (OFL), **System / Light / Dark** themes, 4-tab `HorizontalPager` navigation (**Downloads**, **Queue**, **Activity**, **Settings**), slide-up **New download** sheet, clipboard URL detection, Android **Share sheet** overlay (`ShareOverlayActivity`), and long-press multi-select batch delete.
+- **Smart Queue & Network Rules** — Prioritized queue ordering (`1–4` simultaneous transfers), auto-start toggle, Wi-Fi-only gating for large files, cellular and low-battery pause rules, and scheduled downloads.
+- **SAF Integrity, Auth & Diagnostics** — Scoped SAF commit gate, filename conflict resolution, SHA-256 verification (`IntegrityVerificationScreen`), isolated **Saved logins** (`AuthVaultScreen`), per-origin Bearer & custom HTTP headers (`BearerHeadersScreen`), batch URL import (`BatchImportScreen`), and redactable diagnostic logs with ZIP export.
+- **100% Open Source & Private** — Licensed under Apache-2.0 with zero analytics, zero ads, and reproducible unit tests on both Rust and Android.
 
-## Architecture & Repository Layout
+---
+
+## Architecture & Tech Stack
 
 ```text
 FetchBird/
-├── android/                        # Kotlin + Jetpack Compose Android app (minSdk 29, targetSdk 35)
+├── android/                        # Kotlin + Jetpack Compose app (minSdk 29, targetSdk 35)
 │   └── app/src/main/java/org/fetchbird/android/
 │       ├── data/                   # Room database, DAOs, AppSettings preferences
-│       ├── domain/                 # Transfer models, formatting utilities
+│       ├── domain/                 # Transfer models and formatting utilities
 │       ├── engine/                 # TransferEngine, SocialMediaExtractor, LiveTaskTelemetry
-│       ├── network/                # Connectivity monitor & status labels
-│       ├── storage/                # SafManager & staging commit helpers
-│       └── ui/                     # Material 3 design tokens, components, and Compose screens
+│       ├── network/                # Connectivity monitor and transport labels
+│       ├── storage/                # SafManager & atomic staging commit helpers
+│       └── ui/                     # Material 3 tokens, shared components, and screens
 ├── rust/                           # Native Rust workspace (Edition 2021)
 │   └── crates/
-│       ├── fetchbird-core/         # Download state machine & segmentation logic
-│       ├── fetchbird-net/          # reqwest (rustls) HTTP/range client
-│       ├── fetchbird-storage/      # Staging I/O, hashing, and partial file handling
-│       ├── fetchbird-ffi/          # UniFFI C-ABI bindings for Android (.so targets)
-│       └── fetchbird-bench/        # Engine benchmarks
-└── docs/
-    ├── DESIGN_SYSTEM.md            # Color tokens, typography scale, component inventory
-    ├── UI_UX_REDESIGN.md           # Phases 1-9 audit, implementation & verification log
-    ├── licenses/                   # Bundled font OFL licenses (Inter, Manrope, JetBrains Mono)
-    └── specs/                      # Initial architecture & product specs
+│       ├── fetchbird-core/         # Transfer state machine & dynamic segmentation
+│       ├── fetchbird-net/          # reqwest (rustls) range client & redirect/header handling
+│       ├── fetchbird-storage/      # Staging I/O, preallocation, and SHA-256 verification
+│       ├── fetchbird-ffi/          # UniFFI C-ABI bindings exported to Android .so targets
+│       └── fetchbird-bench/        # Native transfer benchmarks
+├── docs/
+│   ├── DESIGN_SYSTEM.md            # Color tokens, typography scale, component inventory
+│   ├── UI_UX_REDESIGN.md           # Phases 1-9 audit, implementation & verification log
+│   ├── licenses/                   # OFL licenses for Inter, Manrope, and JetBrains Mono
+│   └── screenshots/                # Application screenshots
+└── .github/                        # CI workflows, Issue forms, and PR template
 ```
 
-## Performance & Optimization
+## Performance
 
-- **Native & R8 Release Builds** — Rust release profile tuned with `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, and stripped symbols; Android `release` and `benchmark` build types run full R8 minification, resource shrinking, and ProGuard keep rules for UniFFI/JNA/`yt-dlp`.
-- **Smooth Compose Navigation** — `MainTabsLayer` remains permanently mounted beneath an overlay `NavHost` (`beyondViewportPageCount = 1`), `StateFlow` collectors freeze when tabs or child destinations are inactive, `WebView` initialization is deferred past enter transitions with explicit lifecycle cleanup, and synchronous main-thread JNA/StatFs work is offloaded cleanly.
-- **Measured On-Device (`org.fetchbird.android`, Redmi Turbo 3 @ 120 Hz, AOT `speed`)** — Isolated tab-switch, `HorizontalPager` swipe, scroll, and Add Download benchmark (`dumpsys gfxinfo`): `2,868` rendered frames, `1` janky frame (`0.03%`), UI P50 `7ms` / P90 `10ms` / P95 `10ms` / P99 `14ms`, and GPU P99 `5ms` with zero runtime/logcat errors.
+- **Optimized Native & R8 Builds:** Rust release profile tuned with `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, and symbol stripping; Android `release` and `benchmark` build types run R8 minification, resource shrinking, and targeted ProGuard keep rules.
+- **Smooth Compose Runtime:** Persistent mounted `MainTabsLayer` beneath an overlay `NavHost`, inactive-tab `StateFlow` freezing, deferred `WebView` initialization with lifecycle teardown, single card clipping, and offloaded main-thread JNA/`StatFs` work.
+- **Measured on Hardware (`org.fetchbird.android`, Redmi Turbo 3 @ 120 Hz, AOT `speed`):** `2,868` rendered frames across tab switching, `HorizontalPager` swiping, scrolling, and Add Download with `1` janky frame (`0.03%`), UI P50 `7ms` / P90 `10ms` / P95 `10ms` / P99 `14ms`, and GPU P99 `5ms` (`0` logcat errors).
 
-## Building & Testing
+---
+
+## Building from Source
 
 ### Requirements
 
 - **JDK 21**
 - **Android SDK 35** (`minSdk 29`, `targetSdk 35`)
-- **Rust stable toolchain** *(only required when rebuilding native `.so` libraries in `rust/`)*
+- **Rust stable toolchain** *(only needed when running Rust tests or rebuilding `.so` binaries in `rust/`)*
 
 ### Commands
 
-Run Rust workspace tests (`rust/`):
+Run native Rust workspace tests (`rust/`):
 
 ```bash
 cargo test
@@ -78,6 +111,12 @@ cargo test
 Run Android unit tests and build APKs (`android/`):
 
 ```bash
+# Linux / macOS
+./gradlew testDebugUnitTest
+./gradlew assembleDebug
+./gradlew assembleBenchmark
+./gradlew assembleRelease
+
 # Windows PowerShell
 .\gradlew.bat testDebugUnitTest
 .\gradlew.bat assembleDebug
@@ -85,17 +124,25 @@ Run Android unit tests and build APKs (`android/`):
 .\gradlew.bat assembleRelease
 ```
 
-```bash
-# macOS / Linux
-./gradlew testDebugUnitTest
-./gradlew assembleDebug
-./gradlew assembleBenchmark
-./gradlew assembleRelease
-```
+---
 
-## Documentation & Licenses
+## Contributing
 
-- [Design System](docs/DESIGN_SYSTEM.md)
-- [UI/UX Redesign Tracker](docs/UI_UX_REDESIGN.md)
-- [Apache-2.0 License](LICENSE)
-- Font Licenses: [Inter (OFL)](docs/licenses/INTER_OFL.txt) · [Manrope (OFL)](docs/licenses/MANROPE_OFL.txt) · [JetBrains Mono (OFL)](docs/licenses/JETBRAINS_MONO_OFL.txt)
+FetchBird is an open-source community project — **contributions, bug reports, UI polish, and feature ideas are warmly welcomed!**
+
+Whether you write Rust networking code, build Jetpack Compose UIs, improve media extractors, translate strings, or test edge cases on real devices, there are meaningful ways to help improve FetchBird:
+
+- **Rust Engine & Networking:** Protocol edge cases, HTTP/2 & mirror fallback, retry/backoff resilience, `fetchbird-bench` harnesses.
+- **Media Extractors:** Improving `yt-dlp`/FFmpeg format selection, subtitle handling, and WebView sniffer rules.
+- **Android UI & Accessibility:** Tablet/foldable adaptive layouts, RTL/localization support, Compose Macrobenchmark suites, and UI tests.
+- **Testing & Bug Reports:** Testing tricky servers, SAF storage providers, or OEM background restrictions and sharing redacted logs.
+
+Ready to jump in? Read the [Contributing Guide](CONTRIBUTING.md), browse open [Issues](https://github.com/sifatmusfique/FetchBird/issues), join [Discussions](https://github.com/sifatmusfique/FetchBird/discussions), or open a [Pull Request](https://github.com/sifatmusfique/FetchBird/pulls)!
+
+## Community, Security & License
+
+- [Contributing Guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security Policy](SECURITY.md)
+- [Design System](docs/DESIGN_SYSTEM.md) · [UI/UX Redesign Tracker](docs/UI_UX_REDESIGN.md)
+- **License:** Licensed under the [Apache License, Version 2.0](LICENSE). Bundled typography follows SIL OFL ([Inter](docs/licenses/INTER_OFL.txt), [Manrope](docs/licenses/MANROPE_OFL.txt), [JetBrains Mono](docs/licenses/JETBRAINS_MONO_OFL.txt)).

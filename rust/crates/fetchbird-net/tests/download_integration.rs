@@ -663,8 +663,10 @@ async fn test_download_file_write_failure_to_invalid_path() {
     })
     .await;
 
-    // Point to an invalid path that cannot be created on Windows
-    let invalid_path = PathBuf::from("Z:\\non_existent_drive_999\\forbidden\\file.bin");
+    // Point inside a regular file so directory/file creation fails across both Windows and POSIX
+    let (dir, blocker) = temp_file("blocker_file");
+    std::fs::write(&blocker, b"x").unwrap();
+    let invalid_path = blocker.join("forbidden").join("file.bin");
     let worker = DownloadWorker::new(DownloadOptions::default()).unwrap();
 
     let err = worker
@@ -677,6 +679,7 @@ async fn test_download_file_write_failure_to_invalid_path() {
         .await
         .unwrap_err();
 
+    let _ = std::fs::remove_dir_all(dir);
     assert!(matches!(err, DownloadError::Storage(_)));
 }
 

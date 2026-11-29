@@ -1,0 +1,9 @@
+FetchBird is a free, open-source Android download manager that pairs a native multi-connection Rust transfer engine with a clean Jetpack Compose Material 3 interface, Storage Access Framework (SAF) file ownership, and zero tracking.
+
+Features:
+- Multi-connection Rust engine (1-16 parallel segments via UniFFI & JNA) with crash-safe SQLite WAL + staging recovery, pause/resume, dynamic slow-segment balancing, speed limits, and optional preallocation
+- Built-in yt-dlp + FFmpeg media extraction and Android Share sheet quality selector (up to 4K Video and Audio-only modes), plus an isolated WebView media sniffer
+- Material 3 UI with local Inter, Manrope Bold, and JetBrains Mono typography (OFL), System/Light/Dark themes, 4-tab pager navigation, clipboard URL detection, and long-press multi-select batch delete
+- Prioritized queue scheduling (1-4 concurrent transfers), Wi-Fi-only gating for large files, cellular and low-battery pause rules, and scheduled downloads
+- SAF destination commits, conflict resolution, SHA-256 integrity verification, isolated Saved logins, per-origin Bearer & custom HTTP headers, batch URL import, and redactable diagnostic logs + ZIP export
+- 100% open source under the Apache-2.0 License with zero ads and zero telemetry

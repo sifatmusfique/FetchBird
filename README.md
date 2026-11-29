@@ -6,6 +6,7 @@
 
 **Open-source, privacy-first Android download manager powered by a multi-connection Rust engine, Jetpack Compose UI, SAF storage, and yt-dlp/FFmpeg.**
 
+[![CI](https://github.com/sifatmusfique/FetchBird/actions/workflows/ci.yml/badge.svg)](https://github.com/sifatmusfique/FetchBird/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/sifatmusfique/FetchBird?label=Release&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases/latest)
 [![GitHub Downloads](https://img.shields.io/github/downloads/sifatmusfique/FetchBird/total?label=Downloads&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
@@ -22,14 +23,15 @@
 
 ## Download
 
-Grab the signed release APK directly from GitHub Releases:
+Grab the release-signed APK directly from GitHub Releases or track automatic updates with **Obtainium**:
 
 - **Latest Release:** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
 - **Direct APK (`v0.1.0`):** [`FetchBird-v0.1.0.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.0/FetchBird-v0.1.0.apk)
+- **Obtainium Auto-Updates:** Add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
-- **Verify Integrity (SHA-256 for `v0.1.0`):**
+- **Verify Integrity (SHA-256 for `FetchBird-v0.1.0.apk`):**
   ```text
-  901cbdfd02a754fc5882a32741ec79a4f0eadd77b0e3b937ca0237792a906d27
+  79e92ffb9c463c854781a5bcf5125a83ca533c81b8eae4bc8f1694ab533dac95
   ```
 
 ---

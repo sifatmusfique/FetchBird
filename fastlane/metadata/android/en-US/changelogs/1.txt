@@ -1,0 +1,5 @@
+FetchBird v0.1.0:
+- Native multi-connection Rust download engine with crash-safe pause/resume
+- Integrated yt-dlp + FFmpeg Share overlay quality selector and WebView media sniffer
+- Material 3 Jetpack Compose UI with System/Light/Dark themes, clipboard detection, queue rules, SAF commit gate, SHA-256 verification, AuthVault, and diagnostics
+- Release-signed APK build with R8 minification, thin-LTO Rust libraries, and persistent mounted main tabs

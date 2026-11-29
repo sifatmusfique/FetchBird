@@ -10,3 +10,7 @@ rust/target/
 *.aab
 .DS_Store
 Thumbs.db
+*.jks
+*.keystore
+keystore.properties
+android/keystore.properties

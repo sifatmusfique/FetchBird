@@ -36,9 +36,13 @@ Grab the signed release APK directly from GitHub Releases:
 
 ## Screenshots
 
-| Downloads | Clipboard Detection | Queue | Activity | Settings |
-| :---: | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/downloads.jpg" alt="FetchBird Downloads screen" width="180" /> | <img src="docs/screenshots/clipboard_detect.jpg" alt="FetchBird Clipboard Detection" width="180" /> | <img src="docs/screenshots/queue.jpg" alt="FetchBird Queue screen" width="180" /> | <img src="docs/screenshots/activity.jpg" alt="FetchBird Activity and Diagnostics" width="180" /> | <img src="docs/screenshots/settings.jpg" alt="FetchBird Settings screen" width="180" /> |
+| Downloads | YouTube Share & Quality | Clipboard Detection |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/downloads.jpg" alt="FetchBird Downloads screen" width="230" /> | <img src="docs/screenshots/youtube_share_overlay.jpg" alt="FetchBird YouTube Share Overlay and Quality Picker" width="230" /> | <img src="docs/screenshots/clipboard_detect.jpg" alt="FetchBird Clipboard Detection" width="230" /> |
+
+| Queue | Activity | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/queue.jpg" alt="FetchBird Queue screen" width="230" /> | <img src="docs/screenshots/activity.jpg" alt="FetchBird Activity and Diagnostics" width="230" /> | <img src="docs/screenshots/settings.jpg" alt="FetchBird Settings screen" width="230" /> |
 
 ---
 

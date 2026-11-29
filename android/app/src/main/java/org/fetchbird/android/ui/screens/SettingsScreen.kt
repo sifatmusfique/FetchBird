@@ -401,7 +401,10 @@ fun SettingsScreen(
                         scope.launch {
                             updatingExtractors = true
                             extractorStatus = runCatching { onUpdateExtractors() }
-                                .getOrElse { "Update failed; using built-in version" }
+                                .getOrElse { err ->
+                                    val hint = err.message?.trim()?.take(48)?.takeIf { it.isNotBlank() } ?: "check network"
+                                    "Update failed ($hint); using built-in version"
+                                }
                             updatingExtractors = false
                         }
                     }

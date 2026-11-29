@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/sifatmusfique/FetchBird/actions/workflows/ci.yml/badge.svg)](https://github.com/sifatmusfique/FetchBird/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/sifatmusfique/FetchBird?label=Release&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases/latest)
-[![GitHub Downloads](https://img.shields.io/github/downloads/sifatmusfique/FetchBird/total?label=Downloads&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases)
+[![GitHub Downloads](https://img.shields.io/github/downloads/sifatmusfique/FetchBird/total?label=Total%20Downloads&color=0F766E&style=flat-square)](https://github.com/sifatmusfique/FetchBird/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
 ![Android 10+ (API 29-35)](https://img.shields.io/badge/Android-10%2B%20(API%2029--35)-3DDC84?style=flat-square)
 ![Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20UniFFI-1F2937?style=flat-square)
@@ -26,12 +26,12 @@
 Grab the release-signed APK directly from GitHub Releases or track automatic updates with **Obtainium**:
 
 - **Latest Release:** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
-- **Direct APK (`v0.1.1`):** [`FetchBird-v0.1.1.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.1/FetchBird-v0.1.1.apk)
+- **Direct APK (`v0.1.2`):** [`FetchBird-v0.1.2.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.2/FetchBird-v0.1.2.apk)
 - **Obtainium Auto-Updates:** Add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
-- **Verify Integrity (SHA-256 for `FetchBird-v0.1.1.apk`):**
+- **Verify Integrity (SHA-256 for `FetchBird-v0.1.2.apk`):**
   ```text
-  cdc1b5f45e3c0a5b21a796032512a01b5917de3beb521e1b433833bf4188e3d4
+  629848bc28c1a03ae6383dfd589a814115af3eac2800a7826637b72cafed39d9
   ```
 
 ---

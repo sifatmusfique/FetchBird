@@ -34,19 +34,26 @@ class NetworkConnectivityMonitor(context: Context) {
         override fun onAvailable(network: Network) = refresh()
         override fun onLost(network: Network) = refresh()
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refresh()
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = refresh()
     }
 
     private var isMonitoring = false
 
     fun startMonitoring() {
         if (isMonitoring) return
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
         try {
-            connectivityManager.registerNetworkCallback(request, networkCallback)
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
             isMonitoring = true
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            try {
+                connectivityManager.registerNetworkCallback(request, networkCallback)
+                isMonitoring = true
+            } catch (_: Exception) {}
+        }
+        refresh()
     }
 
     fun stopMonitoring() {

@@ -132,6 +132,11 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as FetchBirdApp).networkMonitor.refresh()
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         val directExtra = intent?.getStringExtra(EXTRA_TARGET_URL)
         if (!directExtra.isNullOrBlank()) {

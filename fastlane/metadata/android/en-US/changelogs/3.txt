@@ -1,0 +1,4 @@
+FetchBird v0.1.2:
+- Fix YouTube/Instagram extraction failures and rate-limited yt-dlp extractor updates with direct GitHub Release fallback, synchronized startup init, and multi-client/User-Agent fallbacks
+- Fix peak download speed spikes by parsing real yt-dlp network speed lines, ignoring FFmpeg local disk muxing writes, smoothing speed samples, and resetting session peaks
+- Refresh network connectivity status immediately on app resume, blocked-status change, and before starting transfers

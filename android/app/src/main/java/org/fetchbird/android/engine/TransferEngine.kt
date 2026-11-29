@@ -640,6 +640,9 @@ class TransferEngine(
             }
             downloadDao.deleteById(downloadId)
             clearLiveTelemetry(downloadId)
+            if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
+                peakAggregateSpeed.value = 0L
+            }
         }
     }
 
@@ -674,6 +677,9 @@ class TransferEngine(
                 }
                 downloadDao.deleteById(downloadId)
                 clearLiveTelemetry(downloadId)
+            }
+            if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
+                peakAggregateSpeed.value = 0L
             }
         }
     }
@@ -735,6 +741,7 @@ class TransferEngine(
             return
         }
         try {
+            networkMonitor.refresh()
             val netStatus = networkMonitor.status.value
             if (!netStatus.isConnected) {
                 markFailed(entity, "ERR_OFFLINE", "No active network connection. Queued for retry.", DownloadStatus.RETRY_WAIT)
@@ -929,25 +936,29 @@ class TransferEngine(
         val monitorJob = launch {
             var lastBytes = totalWritten.get()
             var lastTime = System.currentTimeMillis()
+            var smoothedSpeed = 0L
             var peak = 0L
+            var sampleCount = 0
             val history = ArrayDeque<Long>(60)
             while (!cancelFlag.get()) {
                 delay(500L)
                 val now = System.currentTimeMillis()
                 val current = totalWritten.get()
                 val elapsedMs = (now - lastTime).coerceAtLeast(1L)
-                val speed = ((current - lastBytes) * 1000L) / elapsedMs
+                val rawSpeed = (((current - lastBytes).coerceAtLeast(0L)) * 1000L) / elapsedMs
                 lastBytes = current
                 lastTime = now
-                if (speed > peak) peak = speed
+                smoothedSpeed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeed, rawSpeed)
+                sampleCount++
+                if (sampleCount >= 2 && smoothedSpeed > peak) peak = smoothedSpeed
                 if (history.size >= 60) history.removeFirst()
-                history.addLast(speed)
+                history.addLast(smoothedSpeed)
                 val remaining = (totalBytes - current).coerceAtLeast(0L)
-                val eta = if (speed > 0) remaining / speed else null
+                val eta = if (smoothedSpeed > 0) remaining / smoothedSpeed else null
                 updateTaskTelemetry(
                     entity.id,
                     LiveTaskTelemetry(
-                        speedBytesPerSec = speed,
+                        speedBytesPerSec = smoothedSpeed,
                         peakSpeedBytesPerSec = peak,
                         etaSeconds = eta,
                         speedHistory = history.toList(),
@@ -1105,7 +1116,9 @@ class TransferEngine(
                 val buffer = ByteArray(32 * 1024)
                 var lastUiUpdate = System.currentTimeMillis()
                 var bytesSinceUi = 0L
+                var smoothedSpeed = 0L
                 var peak = 0L
+                var sampleCount = 0
                 val history = ArrayDeque<Long>(60)
 
                 while (!cancelFlag.get()) {
@@ -1122,19 +1135,21 @@ class TransferEngine(
                     val now = System.currentTimeMillis()
                     val dt = now - lastUiUpdate
                     if (dt >= 500L) {
-                        val speed = (bytesSinceUi * 1000L) / dt.coerceAtLeast(1L)
-                        if (speed > peak) peak = speed
+                        val rawSpeed = (bytesSinceUi * 1000L) / dt.coerceAtLeast(1L)
+                        smoothedSpeed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeed, rawSpeed)
+                        sampleCount++
+                        if (sampleCount >= 2 && smoothedSpeed > peak) peak = smoothedSpeed
                         if (history.size >= 60) history.removeFirst()
-                        history.addLast(speed)
-                        val eta = if (resolvedTotal != null && speed > 0) ((resolvedTotal - cursor).coerceAtLeast(0L) / speed) else null
+                        history.addLast(smoothedSpeed)
+                        val eta = if (resolvedTotal != null && smoothedSpeed > 0) ((resolvedTotal - cursor).coerceAtLeast(0L) / smoothedSpeed) else null
                         updateTaskTelemetry(
                             entity.id,
                             LiveTaskTelemetry(
-                                speedBytesPerSec = speed,
+                                speedBytesPerSec = smoothedSpeed,
                                 peakSpeedBytesPerSec = peak,
                                 etaSeconds = eta,
                                 speedHistory = history.toList(),
-                                workerSpeeds = mapOf(0 to speed)
+                                workerSpeeds = mapOf(0 to smoothedSpeed)
                             )
                         )
                         downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
@@ -1656,12 +1671,17 @@ class TransferEngine(
     }
 
     private fun updateTaskTelemetry(downloadId: String, telemetry: LiveTaskTelemetry) {
+        val startingFreshSession = liveTelemetry.value.isEmpty() && telemetry.speedBytesPerSec > 0L
         val next = liveTelemetry.value.toMutableMap()
         next[downloadId] = telemetry
         liveTelemetry.value = next
 
         val agg = next.values.sumOf { it.speedBytesPerSec }
-        if (agg > peakAggregateSpeed.value) peakAggregateSpeed.value = agg
+        if (startingFreshSession) {
+            peakAggregateSpeed.value = agg
+        } else if (agg > peakAggregateSpeed.value) {
+            peakAggregateSpeed.value = agg
+        }
         val hist = _aggregateSpeedHistory.value.toMutableList()
         if (hist.size >= 24) hist.removeAt(0)
         hist.add(agg)

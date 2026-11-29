@@ -62,6 +62,73 @@ class SocialMediaExtractorTest {
 
         assertTrue(SocialUrlClassifier.isRetryableExtractorError("ERROR: unable to download video data: HTTP Error 403: Forbidden"))
         assertTrue(SocialUrlClassifier.isRetryableExtractorError("Failed to decrypt nsig"))
+        assertTrue(SocialUrlClassifier.isRetryableExtractorError("HTTP Error 429: Too Many Requests"))
+        assertTrue(SocialUrlClassifier.isRetryableExtractorError("Read timed out"))
+        assertTrue(SocialUrlClassifier.isRetryableExtractorError("empty media response"))
+        assertTrue(SocialUrlClassifier.isRetryableExtractorError("Sign in to confirm you're not a bot"))
         assertFalse(SocialUrlClassifier.isRetryableExtractorError("Video unavailable"))
+    }
+
+    @Test
+    fun `normalizes social urls and preserves youtube query and instagram share links`() {
+        assertEquals(
+            "https://www.instagram.com/reel/ABC123xyz/",
+            SocialUrlClassifier.normalizeSocialUrl("https://www.instagram.com/reel/ABC123xyz/?igsh=xyz&utm_source=ig_web")
+        )
+        assertEquals(
+            "https://www.instagram.com/share/reel/ABC123?igsh=keepme",
+            SocialUrlClassifier.normalizeSocialUrl("https://www.instagram.com/share/reel/ABC123?igsh=keepme")
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42",
+            SocialUrlClassifier.normalizeSocialUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=tracking&t=42")
+        )
+        assertTrue(SocialUrlClassifier.isInstagramUrl("https://www.instagram.com/reel/xyz"))
+        assertTrue(SocialUrlClassifier.isInstagramUrl("https://instagr.am/p/xyz"))
+        assertFalse(SocialUrlClassifier.isInstagramUrl("https://youtu.be/xyz"))
+    }
+
+    @Test
+    fun `parses yt-dlp download speed lines and ignores ffmpeg merger lines`() {
+        assertEquals(
+            (2.5 * 1024 * 1024).toLong(),
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[download]  12.3% of  100.00MiB at    2.50MiB/s ETA 00:35")
+        )
+        assertEquals(
+            (512.0 * 1024).toLong(),
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[download]   1.0% of ~ 50.00MiB at  512.00KiB/s ETA 01:40 (frag 1/20)")
+        )
+        assertEquals(
+            2_000_000L,
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[download] 100% of 20.00MB in 00:10 at 2.00MB/s")
+        )
+        assertEquals(
+            null,
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[download]  10.0% of  100.00MiB at Unknown speed ETA Unknown")
+        )
+        assertEquals(
+            null,
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[Merger] Merging formats into \"payload.mp4\"")
+        )
+        assertEquals(
+            null,
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[ExtractAudio] Destination: payload.mp3 at 65.00MiB/s")
+        )
+        assertEquals(
+            null,
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[ffmpeg] Writing file at 90.00MB/s")
+        )
+    }
+
+    @Test
+    fun `smooths download speed so transient burst does not spike to 65 MBs`() {
+        val baseline = 2_000_000L
+        var current = SocialUrlClassifier.smoothSpeedBps(0L, baseline)
+        assertEquals(baseline, current)
+        current = SocialUrlClassifier.smoothSpeedBps(current, 2_100_000L)
+        assertTrue(current in 1_900_000L..2_150_000L)
+        val afterOneBurst = SocialUrlClassifier.smoothSpeedBps(current, 65_000_000L)
+        assertTrue("Expected smoothed burst far below 65MB/s, got $afterOneBurst", afterOneBurst < 26_000_000L)
+        assertEquals(0L, SocialUrlClassifier.smoothSpeedBps(current, 0L))
     }
 }

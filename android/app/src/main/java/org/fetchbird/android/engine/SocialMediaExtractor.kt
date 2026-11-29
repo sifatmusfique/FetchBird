@@ -15,8 +15,11 @@ import org.fetchbird.android.domain.model.SocialMediaFormatOption
 import org.fetchbird.android.domain.util.FormatUtils
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -201,14 +204,94 @@ object SocialUrlClassifier {
             host.endsWith(".youtube-nocookie.com")
     }
 
+    fun isInstagramUrl(rawUrl: String): Boolean {
+        val host = runCatching { URI(rawUrl.trim()).host?.lowercase() }.getOrNull() ?: return false
+        return host == "instagram.com" ||
+            host.endsWith(".instagram.com") ||
+            host == "instagr.am"
+    }
+
+    fun normalizeSocialUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val path = uri.rawPath.orEmpty()
+        // Preserve Instagram share redirect links as-is so the server redirect retains all tokens.
+        if (isInstagramUrl(trimmed) && path.contains("/share/", ignoreCase = true)) {
+            return trimmed
+        }
+        val query = uri.rawQuery ?: return trimmed
+        val trackingKeys = setOf(
+            "igsh",
+            "igshid",
+            "utm_source",
+            "utm_medium",
+            "utm_campaign",
+            "utm_content",
+            "utm_term",
+            "fbclid",
+            "si"
+        )
+        val kept = query.split("&").filter { param ->
+            val key = param.substringBefore('=').lowercase(Locale.ROOT)
+            key.isNotEmpty() && key !in trackingKeys
+        }
+        val cleanedQuery = kept.takeIf { it.isNotEmpty() }?.joinToString("&")
+        return runCatching {
+            URI(uri.scheme, uri.rawAuthority, uri.rawPath, cleanedQuery, uri.rawFragment).toASCIIString()
+        }.getOrDefault(trimmed)
+    }
+
     internal fun isRetryableExtractorError(message: String?): Boolean {
-        val msg = message?.lowercase().orEmpty()
+        val msg = message?.lowercase(Locale.ROOT).orEmpty()
         return msg.contains("403") ||
             msg.contains("forbidden") ||
             msg.contains("416") ||
+            msg.contains("429") ||
+            msg.contains("rate-limit") ||
+            msg.contains("timed out") ||
+            msg.contains("timeout") ||
+            msg.contains("reset by peer") ||
+            msg.contains("connection aborted") ||
+            msg.contains("eof occurred") ||
             msg.contains("nsig") ||
             msg.contains("signature") ||
-            msg.contains("unable to download video data")
+            msg.contains("unable to download video data") ||
+            msg.contains("unable to extract") ||
+            msg.contains("empty media") ||
+            msg.contains("sign in") ||
+            msg.contains("player response") ||
+            msg.contains("requested format") ||
+            msg.contains("failed to fetch video information")
+    }
+
+    private val ytDlpSpeedRegex = Regex(
+        """at\s+([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|KB|MB|GB)/s""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun parseYtDlpSpeedBytesPerSec(line: String): Long? {
+        val trimmed = line.trimStart()
+        if (!trimmed.startsWith("[download]")) return null
+        val match = ytDlpSpeedRegex.find(trimmed) ?: return null
+        val value = match.groupValues[1].toDoubleOrNull() ?: return null
+        if (value <= 0.0) return null
+        val multiplier = when (match.groupValues[2].lowercase(Locale.ROOT)) {
+            "b" -> 1.0
+            "kib" -> 1024.0
+            "mib" -> 1024.0 * 1024.0
+            "gib" -> 1024.0 * 1024.0 * 1024.0
+            "kb" -> 1000.0
+            "mb" -> 1_000_000.0
+            "gb" -> 1_000_000_000.0
+            else -> return null
+        }
+        return (value * multiplier).toLong().coerceAtLeast(1L)
+    }
+
+    internal fun smoothSpeedBps(previousSmoothed: Long, rawSample: Long): Long {
+        if (rawSample <= 0L) return 0L
+        if (previousSmoothed <= 0L) return rawSample
+        return ((previousSmoothed * 65L) + (rawSample * 35L)) / 100L
     }
 
     fun resolveFormatOption(formatIdOrRef: String?): SocialMediaFormatOption {
@@ -282,6 +365,10 @@ class SocialMediaExtractor(private val context: Context) {
         private const val UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
         private const val PREFS_NAME = "fetchbird_social_prefs"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
+        private const val MOBILE_CHROME_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private const val DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
     private val initMutex = Mutex()
@@ -347,8 +434,8 @@ class SocialMediaExtractor(private val context: Context) {
             addOption("--no-warnings")
             addOption("--no-check-certificates")
             addOption("--no-check-formats")
-            addOption("--socket-timeout", "12")
-            addOption("--extractor-retries", "1")
+            addOption("--socket-timeout", "25")
+            addOption("--extractor-retries", "3")
             if (includeRemoteComponents && SocialUrlClassifier.isYouTubeUrl(url)) {
                 addOption("--remote-components", "ejs:github")
             }
@@ -412,27 +499,54 @@ class SocialMediaExtractor(private val context: Context) {
     suspend fun extractMetadata(url: String): ProbeMetadata = withContext(Dispatchers.IO) {
         ensureInitialized()
         val startNs = System.nanoTime()
-        val trimmed = url.trim()
-        val info: ExtractedInfo = activeWithTracking {
-            try {
-                val request = YoutubeDLRequest(trimmed).apply {
-                    applyCommonOptions(this, trimmed, includeRemoteComponents = false)
+        val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
+
+        fun isAbortErr(t: Throwable): Boolean =
+            t is YoutubeDL.CanceledException ||
+                t is InterruptedException ||
+                t is CancellationException
+
+        fun buildStage2Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
+            applyCommonOptions(this, trimmed, includeRemoteComponents = true)
+            addOption("--force-ipv4")
+            if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+                addOption("--extractor-args", "youtube:player_client=android_vr,tv,web_safari")
+            } else {
+                addOption("--user-agent", MOBILE_CHROME_UA)
+            }
+        }
+
+        fun buildStage3Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
+            applyCommonOptions(this, trimmed, includeRemoteComponents = false)
+            addOption("--force-ipv4")
+            if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+                addOption("--extractor-args", "youtube:player_client=tv,mweb,android_sdkless,web")
+            } else {
+                addOption("--user-agent", DESKTOP_CHROME_UA)
+            }
+        }
+
+        val info: ExtractedInfo = try {
+            activeWithTracking {
+                try {
+                    val request = YoutubeDLRequest(trimmed).apply {
+                        applyCommonOptions(this, trimmed, includeRemoteComponents = false)
+                    }
+                    fetchVideoInfoAndCache(trimmed, request)
+                } catch (primaryErr: Throwable) {
+                    if (isAbortErr(primaryErr)) throw primaryErr
+                    fetchVideoInfoAndCache(trimmed, buildStage2Request())
                 }
-                fetchVideoInfoAndCache(trimmed, request)
-            } catch (primaryErr: Throwable) {
-                if (primaryErr is YoutubeDL.CanceledException ||
-                    primaryErr is InterruptedException ||
-                    primaryErr is CancellationException ||
-                    !SocialUrlClassifier.isYouTubeUrl(trimmed)
-                ) {
-                    throw primaryErr
-                }
-                val fallbackReq = YoutubeDLRequest(trimmed).apply {
-                    applyCommonOptions(this, trimmed, includeRemoteComponents = true)
-                    addOption("--extractor-args", "youtube:player_client=android_vr,tv,web_safari")
-                    addOption("--force-ipv4")
-                }
-                fetchVideoInfoAndCache(trimmed, fallbackReq)
+            }
+        } catch (stage2Err: Throwable) {
+            if (isAbortErr(stage2Err) || !SocialUrlClassifier.isRetryableExtractorError(stage2Err.message)) {
+                throw stage2Err
+            }
+            if (activeExecutions.get() == 0) {
+                runCatching { updateExtractors() }
+            }
+            activeWithTracking {
+                fetchVideoInfoAndCache(trimmed, buildStage3Request())
             }
         }
         val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
@@ -480,7 +594,7 @@ class SocialMediaExtractor(private val context: Context) {
         ensureInitialized()
         workDir.mkdirs()
 
-        val trimmed = url.trim()
+        val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
         suspend fun runAttempt(
             infoJsonFile: File? = null,
             extraArgs: Map<String, String> = emptyMap(),
@@ -524,23 +638,33 @@ class SocialMediaExtractor(private val context: Context) {
             }
 
             var lastUpdateAt = SystemClock.elapsedRealtime()
-            var lastBytesCount = getWorkDirBytes(workDir)
+            var lastPartBytes = getActivePartBytes(workDir)
+            var smoothedSpeed = 0L
 
             activeWithTracking {
-                YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, _ ->
+                YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
+                    val rawLine = line.orEmpty().trim()
+                    if (!rawLine.startsWith("[download]")) {
+                        return@execute
+                    }
+                    val parsedLineSpeed = SocialUrlClassifier.parseYtDlpSpeedBytesPerSec(rawLine)
                     val now = SystemClock.elapsedRealtime()
                     val dt = now - lastUpdateAt
                     if (dt >= 500L) {
-                        val curBytes = getWorkDirBytes(workDir)
-                        val deltaBytes = (curBytes - lastBytesCount).coerceAtLeast(0L)
-                        val speed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
+                        val totalBytesOnDisk = getWorkDirBytes(workDir)
+                        val activePartBytes = getActivePartBytes(workDir)
+                        val rawSample = parsedLineSpeed ?: run {
+                            val delta = (activePartBytes - lastPartBytes).coerceAtLeast(0L)
+                            (delta * 1000L) / dt.coerceAtLeast(1L)
+                        }
+                        smoothedSpeed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeed, rawSample)
                         lastUpdateAt = now
-                        lastBytesCount = curBytes
+                        lastPartBytes = activePartBytes
                         runBlocking {
                             onProgress(
                                 progress.coerceIn(0f, 100f),
-                                curBytes,
-                                speed,
+                                totalBytesOnDisk,
+                                smoothedSpeed,
                                 etaInSeconds.takeIf { it >= 0L }
                             )
                         }
@@ -585,7 +709,7 @@ class SocialMediaExtractor(private val context: Context) {
                 val args = if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
                     mapOf("--extractor-args" to "youtube:player_client=android_vr,tv,web_safari")
                 } else {
-                    emptyMap()
+                    mapOf("--user-agent" to MOBILE_CHROME_UA)
                 }
                 runAttempt(extraArgs = args, forceIpv4 = true, includeRemoteComponents = true)
             } catch (fallbackErr: Throwable) {
@@ -604,11 +728,11 @@ class SocialMediaExtractor(private val context: Context) {
                     }
                 }
                 val args = if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
-                    mapOf("--extractor-args" to "youtube:player_client=tv,web_safari,android_vr")
+                    mapOf("--extractor-args" to "youtube:player_client=tv,mweb,android_sdkless,web")
                 } else {
-                    emptyMap()
+                    mapOf("--user-agent" to DESKTOP_CHROME_UA)
                 }
-                runAttempt(extraArgs = args, forceIpv4 = true, includeRemoteComponents = true)
+                runAttempt(extraArgs = args, forceIpv4 = true, includeRemoteComponents = false)
             }
         }
 
@@ -632,12 +756,104 @@ class SocialMediaExtractor(private val context: Context) {
             if (activeExecutions.get() > 0) {
                 return@withLock "Cannot update extractors while a media transfer is active"
             }
-            val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
-            when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "Extractors updated to latest stable yt-dlp"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Extractors are already up to date"
-                else -> "Extractor check completed"
+            val appCtx = context.applicationContext
+            val primaryResult = runCatching {
+                val status = YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.STABLE)
+                when (status) {
+                    YoutubeDL.UpdateStatus.DONE -> "Extractors updated to latest stable yt-dlp"
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Extractors are already up to date"
+                    else -> "Extractor check completed"
+                }
             }
+            if (primaryResult.isSuccess) {
+                return@withLock primaryResult.getOrThrow()
+            }
+            updateViaDirectGitHubRelease(appCtx)
+        }
+    }
+
+    private fun updateViaDirectGitHubRelease(appCtx: Context): String {
+        val headConn = (URL("https://github.com/yt-dlp/yt-dlp/releases/latest").openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            instanceFollowRedirects = false
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            setRequestProperty("User-Agent", "FetchBird/0.1.1 (Android)")
+        }
+        val tag = try {
+            val code = headConn.responseCode
+            val loc = headConn.getHeaderField("Location").orEmpty()
+            if (code !in 300..399 || !loc.contains("/releases/tag/")) {
+                throw IllegalStateException("Release lookup failed (HTTP $code)")
+            }
+            loc.substringAfterLast("/releases/tag/").substringBefore('?').substringBefore('#').trim()
+        } finally {
+            headConn.disconnect()
+        }
+        if (tag.isBlank()) {
+            throw IllegalStateException("Empty yt-dlp release tag")
+        }
+        val currentVersion = runCatching { YoutubeDL.getInstance().version(appCtx) }.getOrNull()
+        if (currentVersion == tag) {
+            return "Extractors are already up to date ($tag)"
+        }
+
+        val ytdlpDir = File(File(appCtx.noBackupFilesDir, YoutubeDL.baseName), YoutubeDL.ytdlpDirName).apply {
+            mkdirs()
+        }
+        val targetFile = File(ytdlpDir, YoutubeDL.ytdlpBin)
+        val tmpFile = File(ytdlpDir, ".yt-dlp.tmp")
+        val dlUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/$tag/yt-dlp"
+        val dlConn = (URL(dlUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            setRequestProperty("User-Agent", "FetchBird/0.1.1 (Android)")
+        }
+        try {
+            val code = dlConn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("Binary download failed (HTTP $code)")
+            }
+            dlConn.inputStream.use { input ->
+                tmpFile.outputStream().use { out ->
+                    input.copyTo(out, bufferSize = 32 * 1024)
+                }
+            }
+            if (tmpFile.length() < 100 * 1024L) {
+                throw IllegalStateException("Downloaded yt-dlp binary incomplete (${tmpFile.length()} bytes)")
+            }
+            val headerBytes = ByteArray(256)
+            val headerRead = tmpFile.inputStream().use { it.read(headerBytes) }
+            val hasZipMagic = (0 until (headerRead - 3).coerceAtLeast(0)).any { idx ->
+                headerBytes[idx] == 0x50.toByte() &&
+                    headerBytes[idx + 1] == 0x4B.toByte() &&
+                    headerBytes[idx + 2] == 0x03.toByte() &&
+                    headerBytes[idx + 3] == 0x04.toByte()
+            }
+            if (!hasZipMagic) {
+                throw IllegalStateException("Downloaded yt-dlp archive failed signature check")
+            }
+            if (targetFile.exists() && !tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            } else if (!targetFile.exists() && !tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            targetFile.setExecutable(true, false)
+            appCtx.getSharedPreferences(YoutubeDL.baseName, Context.MODE_PRIVATE)
+                .edit()
+                .putString("dlpVersion", tag)
+                .putString("dlpVersionName", "yt-dlp $tag")
+                .apply()
+            return "Extractors updated to $tag"
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
+        } finally {
+            dlConn.disconnect()
         }
     }
 
@@ -650,8 +866,21 @@ class SocialMediaExtractor(private val context: Context) {
         return total
     }
 
-    private inline fun <T> activeWithTracking(block: () -> T): T {
-        activeExecutions.incrementAndGet()
+    private fun getActivePartBytes(dir: File): Long {
+        val files = dir.listFiles() ?: return 0L
+        var total = 0L
+        for (f in files) {
+            if (f.isFile && (f.name.endsWith(".part", true) || f.name.endsWith(".temp", true))) {
+                total += f.length()
+            }
+        }
+        return total
+    }
+
+    private suspend fun <T> activeWithTracking(block: () -> T): T {
+        updateMutex.withLock {
+            activeExecutions.incrementAndGet()
+        }
         return try {
             block()
         } finally {

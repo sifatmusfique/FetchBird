@@ -1,7 +1,9 @@
 package org.fetchbird.android.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +22,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Search
@@ -830,5 +836,120 @@ fun SecondaryButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/** Contextual action bar shown during long-press multi-selection for batch delete and Select All. */
+@Composable
+fun SelectionActionBar(
+    visible: Boolean,
+    selectedCount: Int,
+    allSelected: Boolean,
+    onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(visible = visible, modifier = modifier) {
+        Surface(
+            color = FetchbirdTokens.Surface,
+            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = FetchBirdSpacing.ScreenHorizontal, vertical = FetchBirdSpacing.Xs),
+            shape = FetchBirdShapes.Card
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = FetchBirdSpacing.Sm, vertical = FetchBirdSpacing.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    IconButton(
+                        onClick = onClearSelection,
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Cancel selection",
+                            tint = FetchbirdTokens.OnSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "$selectedCount selected",
+                        style = FetchbirdType.ItemTitle,
+                        color = FetchbirdTokens.OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = onToggleSelectAll,
+                        modifier = Modifier.defaultMinSize(minHeight = FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DoneAll,
+                            contentDescription = null,
+                            tint = FetchbirdTokens.Primary,
+                            modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (allSelected) "Deselect all" else "Select all",
+                            style = FetchbirdType.ButtonLabel,
+                            color = FetchbirdTokens.Primary,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(
+                        onClick = onDeleteSelected,
+                        enabled = selectedCount > 0,
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete selected",
+                            tint = if (selectedCount > 0) FetchbirdTokens.Error else FetchbirdTokens.Outline
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Fixed-size circular check badge shown on selectable cards without shifting layout bounds. */
+@Composable
+fun SelectionCheckBadge(
+    selected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (selected) FetchbirdTokens.Primary else Color.Transparent)
+            .border(
+                width = 1.5.dp,
+                color = if (selected) FetchbirdTokens.Primary else FetchbirdTokens.Outline,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = "Selected",
+                tint = FetchbirdTokens.OnPrimary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
 }

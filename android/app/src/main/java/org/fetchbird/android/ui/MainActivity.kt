@@ -12,14 +12,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Scaffold
@@ -36,7 +44,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,11 +160,13 @@ private fun FetchbirdAppRoot(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navController = rememberNavController()
-    val navBackStack by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStack?.destination?.route ?: FetchbirdRoutes.DOWNLOADS_HOME
 
     val isOnline by app.networkMonitor.isConnected.collectAsState()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { MainTabRoutes.size })
+    val downloadsListState = rememberLazyListState()
+    val queueListState = rememberLazyListState()
+    val activityListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
 
     var pendingAddUrl by remember { mutableStateOf<String?>(null) }
     var clipboardUrl by remember { mutableStateOf<String?>(null) }
@@ -191,12 +200,7 @@ private fun FetchbirdAppRoot(
         }
     }
 
-    val isMainTab = currentRoute == FetchbirdRoutes.DOWNLOADS_HOME
     val activeMainRoute = MainTabRoutes[pagerState.currentPage.coerceIn(0, MainTabRoutes.lastIndex)]
-
-    BackHandler(enabled = isMainTab && pagerState.currentPage != 0) {
-        scope.launch { pagerState.scrollToPage(0) }
-    }
 
     val startDest = remember(settingsState.onboardingCompleted) {
         if (settingsState.onboardingCompleted) {
@@ -217,71 +221,83 @@ private fun FetchbirdAppRoot(
         app.transferEngine.downloadsState.map { it.isNotEmpty() }.distinctUntilChanged()
     }.collectAsState(initial = app.transferEngine.downloadsState.value.isNotEmpty())
 
-    Scaffold(
-        containerColor = FetchbirdTokens.Background,
-        topBar = {
-            if (isMainTab) {
-                FetchbirdMainTopBar(
-                    activeRoute = activeMainRoute,
-                    screenTitle = tabSubtitle,
-                    isOnline = isOnline,
-                    onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
-                    onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
-                    onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
-                    onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
-                    onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
-                    onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) }
-                )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(FetchbirdTokens.Background)
+    ) {
+        NavHost(
+            navController = navController,
+            startDestination = startDest,
+            enterTransition = {
+                slideInHorizontally(
+                    initialOffsetX = { it / 4 },
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                ) + fadeIn(animationSpec = tween(durationMillis = 150))
+            },
+            exitTransition = { ExitTransition.None },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = {
+                slideOutHorizontally(
+                    targetOffsetX = { it / 4 },
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                ) + fadeOut(animationSpec = tween(durationMillis = 150))
             }
-        },
-        bottomBar = {
-            if (isMainTab) {
-                FetchbirdBottomNavBar(
-                    currentRoute = activeMainRoute,
-                    onNavigate = { route ->
-                        val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
-                        if (pagerState.currentPage != idx) {
-                            scope.launch {
-                                if (kotlin.math.abs(pagerState.currentPage - idx) == 1) {
-                                    pagerState.animateScrollToPage(idx)
-                                } else {
-                                    pagerState.scrollToPage(idx)
+        ) {
+            composable(FetchbirdRoutes.DOWNLOADS_HOME) {
+                BackHandler(enabled = pagerState.currentPage != 0) {
+                    scope.launch { pagerState.scrollToPage(0) }
+                }
+
+                Scaffold(
+                    containerColor = FetchbirdTokens.Background,
+                    topBar = {
+                        FetchbirdMainTopBar(
+                            activeRoute = activeMainRoute,
+                            screenTitle = tabSubtitle,
+                            isOnline = isOnline,
+                            onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
+                            onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
+                            onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+                            onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
+                            onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+                            onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) }
+                        )
+                    },
+                    bottomBar = {
+                        FetchbirdBottomNavBar(
+                            currentRoute = activeMainRoute,
+                            onNavigate = { route ->
+                                val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
+                                if (pagerState.currentPage != idx) {
+                                    scope.launch {
+                                        if (kotlin.math.abs(pagerState.currentPage - idx) == 1) {
+                                            pagerState.animateScrollToPage(idx)
+                                        } else {
+                                            pagerState.scrollToPage(idx)
+                                        }
+                                    }
                                 }
                             }
+                        )
+                    },
+                    floatingActionButton = {
+                        if (pagerState.currentPage == 0 && hasDownloads) {
+                            FetchbirdAddFab(onClick = {
+                                pendingAddUrl = null
+                                navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                            })
                         }
                     }
-                )
-            }
-        },
-        floatingActionButton = {
-            if (isMainTab && pagerState.currentPage == 0 && hasDownloads) {
-                FetchbirdAddFab(onClick = {
-                    pendingAddUrl = null
-                    navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
-                })
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(if (isMainTab) innerPadding else PaddingValues())
-        ) {
-            NavHost(
-                navController = navController,
-                startDestination = startDest,
-                enterTransition = { fadeIn(animationSpec = tween(110)) },
-                exitTransition = { fadeOut(animationSpec = tween(90)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(110)) },
-                popExitTransition = { fadeOut(animationSpec = tween(90)) }
-            ) {
-                composable(FetchbirdRoutes.DOWNLOADS_HOME) {
+                ) { innerPadding ->
                     HorizontalPager(
                         state = pagerState,
                         userScrollEnabled = true,
                         beyondViewportPageCount = 3,
                         key = { it },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
                     ) { page ->
                         val isPageVisible = pagerState.currentPage == page
                         when (page) {
@@ -316,7 +332,9 @@ private fun FetchbirdAppRoot(
                                         pendingAddUrl = null
                                         navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
                                     },
-                                    onBatchImportClick = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) }
+                                    onBatchImportClick = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
+                                    listState = downloadsListState,
+                                    onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
                                 )
                             }
 
@@ -341,7 +359,8 @@ private fun FetchbirdAppRoot(
                                     onPauseAll = { app.transferEngine.pauseAllActive() },
                                     onClearCompleted = { app.transferEngine.clearCompleted() },
                                     onOpenScheduleRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
-                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) }
+                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
+                                    listState = queueListState
                                 )
                             }
 
@@ -363,7 +382,9 @@ private fun FetchbirdAppRoot(
                                     onRetryItem = { id -> app.transferEngine.resumeDownload(id) },
                                     onDeleteItem = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
                                     onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
-                                    onPurgeEvents = { app.transferEngine.purgeEvents() }
+                                    onPurgeEvents = { app.transferEngine.purgeEvents() },
+                                    listState = activityListState,
+                                    onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
                                 )
                             }
 
@@ -402,14 +423,32 @@ private fun FetchbirdAppRoot(
                                     onOpenBearerHeaders = { navController.navigate(FetchbirdRoutes.bearerHeaders("default")) },
                                     onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
                                     onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) },
-                                    onUpdateExtractors = { app.transferEngine.updateSocialExtractors() }
+                                    onUpdateExtractors = { app.transferEngine.updateSocialExtractors() },
+                                    listState = settingsListState
                                 )
                             }
                         }
                     }
                 }
+            }
 
-                composable(FetchbirdRoutes.ADD_DOWNLOAD) {
+            composable(
+                route = FetchbirdRoutes.ADD_DOWNLOAD,
+                enterTransition = {
+                    slideInVertically(
+                        initialOffsetY = { fullHeight -> fullHeight },
+                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                    )
+                },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = {
+                    slideOutVertically(
+                        targetOffsetY = { fullHeight -> fullHeight },
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    )
+                }
+            ) {
                     AddDownloadScreen(
                         initialUrl = pendingAddUrl,
                         settingsState = settingsState,
@@ -663,5 +702,4 @@ private fun FetchbirdAppRoot(
                 }
             }
         }
-    }
 }

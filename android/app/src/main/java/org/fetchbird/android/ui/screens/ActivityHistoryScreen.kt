@@ -6,10 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Launch
@@ -52,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +65,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +87,8 @@ import org.fetchbird.android.ui.components.PrimaryButton
 import org.fetchbird.android.ui.components.SearchField
 import org.fetchbird.android.ui.components.SecondaryButton
 import org.fetchbird.android.ui.components.SectionHeader
+import org.fetchbird.android.ui.components.SelectionActionBar
+import org.fetchbird.android.ui.components.SelectionCheckBadge
 import org.fetchbird.android.ui.components.StatusIndicator
 import org.fetchbird.android.ui.theme.FetchBirdDimensions
 import org.fetchbird.android.ui.theme.FetchBirdIconSizes
@@ -107,14 +117,19 @@ fun ActivityHistoryScreen(
     onRetryItem: (String) -> Unit,
     onDeleteItem: (String) -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onPurgeEvents: () -> Unit
+    onPurgeEvents: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    onBatchDelete: (List<String>) -> Unit = { ids -> ids.forEach(onDeleteItem) }
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var segment by remember { mutableStateOf(ActivitySegment.HISTORY) }
     var searchQuery by remember { mutableStateOf("") }
     var historyFilter by remember { mutableStateOf(HistoryFilter.ALL) }
     var pendingDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
     var showClearLogsConfirm by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
     val allHistoryItems = remember(downloads) {
         downloads.filter {
@@ -173,6 +188,44 @@ fun ActivityHistoryScreen(
         )
     }
 
+    val isSelectionMode = segment == ActivitySegment.HISTORY && selectedIds.isNotEmpty()
+    val visibleHistoryIds = remember(filteredHistory) { filteredHistory.map { it.id }.toSet() }
+    val allVisibleSelected = visibleHistoryIds.isNotEmpty() && visibleHistoryIds.all { it in selectedIds }
+
+    LaunchedEffect(downloads) {
+        if (selectedIds.isNotEmpty()) {
+            val activeSet = downloads.mapTo(mutableSetOf()) { it.id }
+            val pruned = selectedIds.intersect(activeSet)
+            if (pruned != selectedIds) selectedIds = pruned
+        }
+    }
+
+    LaunchedEffect(segment) {
+        if (segment != ActivitySegment.HISTORY && selectedIds.isNotEmpty()) {
+            selectedIds = emptySet()
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedIds = emptySet()
+    }
+
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        ConfirmationDialog(
+            title = "Delete $count item${if (count == 1) "" else "s"}?",
+            message = "Remove $count selected history item${if (count == 1) "" else "s"} from FetchBird and delete any local file data?",
+            confirmLabel = "Delete all",
+            isDestructive = true,
+            onConfirm = {
+                onBatchDelete(selectedIds.toList())
+                selectedIds = emptySet()
+                showBatchDeleteConfirm = false
+            },
+            onDismiss = { showBatchDeleteConfirm = false }
+        )
+    }
+
     pendingDeleteItem?.let { item ->
         ConfirmationDialog(
             title = "Delete download?",
@@ -201,18 +254,36 @@ fun ActivityHistoryScreen(
         )
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(FetchbirdTokens.Background),
-        contentPadding = PaddingValues(
-            start = FetchBirdSpacing.ScreenHorizontal,
-            end = FetchBirdSpacing.ScreenHorizontal,
-            top = FetchBirdSpacing.Sm,
-            bottom = 104.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
+            .background(FetchbirdTokens.Background)
     ) {
+        SelectionActionBar(
+            visible = isSelectionMode,
+            selectedCount = selectedIds.size,
+            allSelected = allVisibleSelected,
+            onClearSelection = { selectedIds = emptySet() },
+            onToggleSelectAll = {
+                selectedIds = if (allVisibleSelected) selectedIds - visibleHistoryIds else selectedIds + visibleHistoryIds
+            },
+            onDeleteSelected = { showBatchDeleteConfirm = true }
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(FetchbirdTokens.Background),
+            contentPadding = PaddingValues(
+                start = FetchBirdSpacing.ScreenHorizontal,
+                end = FetchBirdSpacing.ScreenHorizontal,
+                top = FetchBirdSpacing.Sm,
+                bottom = 104.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
+        ) {
         // Segmented Switcher: Download history | Diagnostics
         item(key = "activity_segment", contentType = "segment") {
             Surface(
@@ -383,10 +454,22 @@ fun ActivityHistoryScreen(
                         SectionHeader(title = dateLabel)
                     }
                     items(groupItems, key = { "hist_${it.id}" }, contentType = { "history_item" }) { item ->
+                        val isSelected = item.id in selectedIds
+                        val toggleSelection = {
+                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                        }
                         if (item.status == DownloadStatus.COMPLETED) {
                             CompletedHistoryCard(
                                 item = item,
-                                onOpenDetail = { onOpenDetail(item.id) },
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onOpenDetail = {
+                                    if (isSelectionMode) toggleSelection() else onOpenDetail(item.id)
+                                },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    toggleSelection()
+                                },
                                 onOpenFile = {
                                     item.finalFileUri?.let { uriStr ->
                                         runCatching {
@@ -422,7 +505,15 @@ fun ActivityHistoryScreen(
                         } else {
                             FailedHistoryCard(
                                 item = item,
-                                onOpenDetail = { onOpenDetail(item.id) },
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onOpenDetail = {
+                                    if (isSelectionMode) toggleSelection() else onOpenDetail(item.id)
+                                },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    toggleSelection()
+                                },
                                 onRetry = { onRetryItem(item.id) },
                                 onRequestDelete = { pendingDeleteItem = item }
                             )
@@ -523,20 +614,29 @@ fun ActivityHistoryScreen(
             }
         }
     }
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompletedHistoryCard(
     item: DownloadItem,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onOpenDetail: () -> Unit,
+    onLongClick: () -> Unit,
     onOpenFile: () -> Unit,
     onShareFile: () -> Unit,
     onCopyChecksum: (String) -> Unit,
     onRequestDelete: () -> Unit
 ) {
     FetchBirdCard(
+        containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
+        borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
-        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenDetail)
+        modifier = Modifier
+            .clip(FetchBirdShapes.Card)
+            .combinedClickable(onClick = onOpenDetail, onLongClick = onLongClick)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
             Row(
@@ -544,24 +644,31 @@ private fun CompletedHistoryCard(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = FetchBirdSpacing.Sm)
+                        .padding(end = FetchBirdSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = item.displayName,
-                        style = FetchbirdType.ItemTitle,
-                        color = FetchbirdTokens.OnSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${FormatUtils.formatBytes(item.totalBytes ?: item.downloadedBytes)} · ${FormatUtils.formatShortTime(item.completedAt ?: item.updatedAt)}",
-                        style = FetchbirdType.Supporting,
-                        color = FetchbirdTokens.OnSurfaceVariant
-                    )
+                    if (isSelectionMode) {
+                        SelectionCheckBadge(selected = isSelected)
+                        Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.displayName,
+                            style = FetchbirdType.ItemTitle,
+                            color = FetchbirdTokens.OnSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${FormatUtils.formatBytes(item.totalBytes ?: item.downloadedBytes)} · ${FormatUtils.formatShortTime(item.completedAt ?: item.updatedAt)}",
+                            style = FetchbirdType.Supporting,
+                            color = FetchbirdTokens.OnSurfaceVariant
+                        )
+                    }
                 }
 
                 val hasChecksum = !item.checksumComputed.isNullOrBlank()
@@ -616,55 +723,65 @@ private fun CompletedHistoryCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onRequestDelete,
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+            if (!isSelectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = null,
-                        tint = FetchbirdTokens.OnSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Remove", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
-                }
+                    TextButton(
+                        onClick = onRequestDelete,
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = FetchbirdTokens.OnSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Remove", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                    }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
-                    SecondaryButton(
-                        text = "Share",
-                        onClick = onShareFile,
-                        enabled = item.finalFileUri != null,
-                        icon = Icons.Outlined.Share
-                    )
-                    PrimaryButton(
-                        text = "Open",
-                        onClick = onOpenFile,
-                        enabled = item.finalFileUri != null,
-                        icon = Icons.AutoMirrored.Outlined.Launch
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                        SecondaryButton(
+                            text = "Share",
+                            onClick = onShareFile,
+                            enabled = item.finalFileUri != null,
+                            icon = Icons.Outlined.Share
+                        )
+                        PrimaryButton(
+                            text = "Open",
+                            onClick = onOpenFile,
+                            enabled = item.finalFileUri != null,
+                            icon = Icons.AutoMirrored.Outlined.Launch
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FailedHistoryCard(
     item: DownloadItem,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onOpenDetail: () -> Unit,
+    onLongClick: () -> Unit,
     onRetry: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
     val isCanceled = item.status == DownloadStatus.CANCELED
     FetchBirdCard(
+        containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
+        borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
-        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenDetail)
+        modifier = Modifier
+            .clip(FetchBirdShapes.Card)
+            .combinedClickable(onClick = onOpenDetail, onLongClick = onLongClick)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
             Row(
@@ -678,12 +795,16 @@ private fun FailedHistoryCard(
                         .weight(1f)
                         .padding(end = FetchBirdSpacing.Sm)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
-                        contentDescription = null,
-                        tint = if (isCanceled) FetchbirdTokens.OnSurfaceVariant else FetchbirdTokens.Error,
-                        modifier = Modifier.size(FetchBirdIconSizes.Md)
-                    )
+                    if (isSelectionMode) {
+                        SelectionCheckBadge(selected = isSelected)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = if (isCanceled) FetchbirdTokens.OnSurfaceVariant else FetchbirdTokens.Error,
+                            modifier = Modifier.size(FetchBirdIconSizes.Md)
+                        )
+                    }
                     Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                     Text(
                         text = item.displayName,
@@ -707,22 +828,24 @@ private fun FailedHistoryCard(
                 color = FetchbirdTokens.OnSurfaceVariant
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
-            ) {
-                PrimaryButton(
-                    text = "Retry",
-                    onClick = onRetry,
-                    icon = Icons.Outlined.Refresh,
-                    modifier = Modifier.weight(1f)
-                )
-                SecondaryButton(
-                    text = "Delete",
-                    onClick = onRequestDelete,
-                    icon = Icons.Outlined.DeleteOutline,
-                    modifier = Modifier.weight(1f)
-                )
+            if (!isSelectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                ) {
+                    PrimaryButton(
+                        text = "Retry",
+                        onClick = onRetry,
+                        icon = Icons.Outlined.Refresh,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SecondaryButton(
+                        text = "Delete",
+                        onClick = onRequestDelete,
+                        icon = Icons.Outlined.DeleteOutline,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }

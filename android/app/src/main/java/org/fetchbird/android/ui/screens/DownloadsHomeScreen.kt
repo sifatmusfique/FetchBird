@@ -4,8 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +73,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +90,8 @@ import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FilterChipGroup
 import org.fetchbird.android.ui.components.FilterChipItem
 import org.fetchbird.android.ui.components.SearchField
+import org.fetchbird.android.ui.components.SelectionActionBar
+import org.fetchbird.android.ui.components.SelectionCheckBadge
 import org.fetchbird.android.ui.components.SpeedSparklineCanvas
 import org.fetchbird.android.ui.components.StatusIndicator
 import org.fetchbird.android.ui.theme.FetchBirdDimensions
@@ -123,14 +132,19 @@ fun DownloadsHomeScreen(
     onCancel: (String) -> Unit,
     onDelete: (String) -> Unit,
     onAddClick: () -> Unit,
-    onBatchImportClick: () -> Unit
+    onBatchImportClick: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    onBatchDelete: (List<String>) -> Unit = { ids -> ids.forEach(onDelete) }
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(HomeFilter.ALL) }
     var sortOrder by remember { mutableStateOf(HomeSortOrder.NEWEST) }
     var showSortMenu by remember { mutableStateOf(false) }
     var pendingDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
     val activeDownloads = remember(downloads) {
         downloads.filter {
@@ -204,6 +218,38 @@ fun DownloadsHomeScreen(
         }
     }
 
+    val isSelectionMode = selectedIds.isNotEmpty()
+    val visibleIds = remember(filtered) { filtered.map { it.id }.toSet() }
+    val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
+
+    LaunchedEffect(downloads) {
+        if (selectedIds.isNotEmpty()) {
+            val activeSet = downloads.mapTo(mutableSetOf()) { it.id }
+            val pruned = selectedIds.intersect(activeSet)
+            if (pruned != selectedIds) selectedIds = pruned
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedIds = emptySet()
+    }
+
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        ConfirmationDialog(
+            title = "Delete $count download${if (count == 1) "" else "s"}?",
+            message = "Remove $count selected item${if (count == 1) "" else "s"} from FetchBird and delete their local file data?",
+            confirmLabel = "Delete all",
+            isDestructive = true,
+            onConfirm = {
+                onBatchDelete(selectedIds.toList())
+                selectedIds = emptySet()
+                showBatchDeleteConfirm = false
+            },
+            onDismiss = { showBatchDeleteConfirm = false }
+        )
+    }
+
     pendingDeleteItem?.let { item ->
         ConfirmationDialog(
             title = "Delete download?",
@@ -218,18 +264,36 @@ fun DownloadsHomeScreen(
         )
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(FetchbirdTokens.Background),
-        contentPadding = PaddingValues(
-            start = FetchBirdSpacing.ScreenHorizontal,
-            end = FetchBirdSpacing.ScreenHorizontal,
-            top = FetchBirdSpacing.Sm,
-            bottom = 112.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
+            .background(FetchbirdTokens.Background)
     ) {
+        SelectionActionBar(
+            visible = isSelectionMode,
+            selectedCount = selectedIds.size,
+            allSelected = allVisibleSelected,
+            onClearSelection = { selectedIds = emptySet() },
+            onToggleSelectAll = {
+                selectedIds = if (allVisibleSelected) selectedIds - visibleIds else selectedIds + visibleIds
+            },
+            onDeleteSelected = { showBatchDeleteConfirm = true }
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(FetchbirdTokens.Background),
+            contentPadding = PaddingValues(
+                start = FetchBirdSpacing.ScreenHorizontal,
+                end = FetchBirdSpacing.ScreenHorizontal,
+                top = FetchBirdSpacing.Sm,
+                bottom = 112.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
+        ) {
         // Real Transfer Overview Card
         item(key = "telemetry_banner", contentType = "banner") {
             FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
@@ -525,11 +589,23 @@ fun DownloadsHomeScreen(
             }
         } else {
             items(filtered, key = { it.id }, contentType = { "download_card" }) { item ->
+                val isSelected = item.id in selectedIds
                 DownloadTransferCard(
                     item = item,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = isSelected,
                     onClick = {
-                        if (item.status == DownloadStatus.CONFLICT) onOpenConflict(item.id)
-                        else onOpenDetail(item.id)
+                        if (isSelectionMode) {
+                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                        } else if (item.status == DownloadStatus.CONFLICT) {
+                            onOpenConflict(item.id)
+                        } else {
+                            onOpenDetail(item.id)
+                        }
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
                     },
                     onPause = { onPause(item.id) },
                     onResume = { onResume(item.id) },
@@ -544,12 +620,17 @@ fun DownloadsHomeScreen(
             }
         }
     }
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DownloadTransferCard(
     item: DownloadItem,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -566,8 +647,15 @@ private fun DownloadTransferCard(
         item.status == DownloadStatus.COMMITTING
 
     FetchBirdCard(
+        containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
+        borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
-        modifier = Modifier.clickable(role = Role.Button, onClick = onClick)
+        modifier = Modifier
+            .clip(FetchBirdShapes.Card)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
             Row(
@@ -588,12 +676,16 @@ private fun DownloadTransferCard(
                             .background(FetchbirdTokens.SurfaceContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = fileIcon,
-                            contentDescription = null,
-                            tint = if (isActive) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
-                            modifier = Modifier.size(FetchBirdIconSizes.Md)
-                        )
+                        if (isSelectionMode) {
+                            SelectionCheckBadge(selected = isSelected)
+                        } else {
+                            Icon(
+                                imageVector = fileIcon,
+                                contentDescription = null,
+                                tint = if (isActive) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
+                                modifier = Modifier.size(FetchBirdIconSizes.Md)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(FetchBirdSpacing.Md))
                     Column(modifier = Modifier.weight(1f)) {
@@ -632,7 +724,8 @@ private fun DownloadTransferCard(
                 }
 
                 // Trailing contextual primary action + overflow
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!isSelectionMode) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                     when (item.status) {
                         DownloadStatus.RUNNING, DownloadStatus.PROBING -> {
                             IconButton(
@@ -732,6 +825,7 @@ private fun DownloadTransferCard(
                                 }
                             )
                         }
+                    }
                     }
                 }
             }

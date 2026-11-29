@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BrightnessMedium
@@ -101,7 +103,8 @@ fun SettingsScreen(
     onOpenOnboarding: () -> Unit,
     onUpdateExtractors: suspend () -> String = { "Ready" },
     onSelectThemeMode: (ThemeMode) -> Unit = { mode -> onToggleDarkTheme(mode == ThemeMode.DARK) },
-    onSelectSpeedLimit: (Long) -> Unit = { onCycleSpeedLimit() }
+    onSelectSpeedLimit: (Long) -> Unit = { onCycleSpeedLimit() },
+    listState: LazyListState = rememberLazyListState()
 ) {
     val scope = rememberCoroutineScope()
     var extractorStatus by remember { mutableStateOf("YouTube, Instagram, TikTok, Facebook & more") }
@@ -230,6 +233,7 @@ fun SettingsScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(FetchbirdTokens.Background),

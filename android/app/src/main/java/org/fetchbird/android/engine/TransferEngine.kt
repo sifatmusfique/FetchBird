@@ -612,6 +612,41 @@ class TransferEngine(
         }
     }
 
+    fun deleteDownloads(downloadIds: Collection<String>, deleteFile: Boolean = true) {
+        val ids = downloadIds.distinct()
+        if (ids.isEmpty()) return
+        ids.forEach { downloadId ->
+            cancelFlags[downloadId]?.set(true)
+            socialExtractor.cancelProcess(downloadId)
+            activeJobs[downloadId]?.cancel()
+            activeJobs.remove(downloadId)
+        }
+        scope.launch {
+            ids.forEach { downloadId ->
+                val current = downloadDao.getById(downloadId)
+                if (current != null) {
+                    File(stagingDir, current.stagingKey).delete()
+                    File(stagingDir, "yt_$downloadId").deleteRecursively()
+                    if (deleteFile) {
+                        current.finalFileUri?.let { uriStr ->
+                            runCatching {
+                                val uri = Uri.parse(uriStr)
+                                if (uri.scheme == "content") {
+                                    SafManager.deleteDocument(context, uri)
+                                } else if (uri.scheme == "file" && uri.path != null) {
+                                    File(uri.path!!).delete()
+                                }
+                            }
+                        }
+                        File(localDownloadsDir, current.displayName).takeIf { it.exists() }?.delete()
+                    }
+                }
+                downloadDao.deleteById(downloadId)
+                clearLiveTelemetry(downloadId)
+            }
+        }
+    }
+
     fun updatePriority(downloadId: String, newPriority: Int) {
         scope.launch {
             downloadDao.updatePriority(downloadId, newPriority.coerceIn(0, 2))

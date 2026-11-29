@@ -31,7 +31,7 @@ Grab the release-signed APK directly from GitHub Releases or track automatic upd
 - **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
 - **Verify Integrity (SHA-256 for `FetchBird-v0.1.1.apk`):**
   ```text
-  d344c5cf15f1f059d5bd290ce6981a5bc6bcfa9b98f10adf3f976ba1fa577377
+  cdc1b5f45e3c0a5b21a796032512a01b5917de3beb521e1b433833bf4188e3d4
   ```
 
 ---

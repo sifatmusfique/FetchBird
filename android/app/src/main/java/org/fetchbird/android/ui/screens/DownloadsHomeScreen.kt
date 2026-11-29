@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -280,22 +281,18 @@ fun DownloadsHomeScreen(
             onDeleteSelected = { showBatchDeleteConfirm = true }
         )
 
-        LazyColumn(
-            state = listState,
+        Column(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxWidth()
-                .background(FetchbirdTokens.Background),
-            contentPadding = PaddingValues(
-                start = FetchBirdSpacing.ScreenHorizontal,
-                end = FetchBirdSpacing.ScreenHorizontal,
-                top = FetchBirdSpacing.Sm,
-                bottom = 112.dp
-            ),
+                .padding(
+                    start = FetchBirdSpacing.ScreenHorizontal,
+                    end = FetchBirdSpacing.ScreenHorizontal,
+                    top = FetchBirdSpacing.Sm,
+                    bottom = FetchBirdSpacing.Md
+                ),
             verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
         ) {
-        // Real Transfer Overview Card
-        item(key = "telemetry_banner", contentType = "banner") {
+            // Real Transfer Overview Card
             FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -429,10 +426,8 @@ fun DownloadsHomeScreen(
                     }
                 }
             }
-        }
 
-        // Search and Sort Bar
-        item(key = "search_bar", contentType = "search") {
+            // Search and Sort Bar
             SearchField(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
@@ -484,16 +479,30 @@ fun DownloadsHomeScreen(
                     }
                 }
             )
-        }
 
-        // Filter Chips
-        item(key = "filter_chips", contentType = "chips") {
+            // Filter Chips
             FilterChipGroup(
                 items = filterChips,
                 selected = selectedFilter,
                 onSelect = { selectedFilter = it }
             )
         }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .background(FetchbirdTokens.Background),
+            contentPadding = PaddingValues(
+                start = FetchBirdSpacing.ScreenHorizontal,
+                end = FetchBirdSpacing.ScreenHorizontal,
+                top = 0.dp,
+                bottom = if (filtered.isNotEmpty()) 96.dp else FetchBirdSpacing.Md
+            ),
+            verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
+        ) {
 
         // Clipboard Link Banner
         if (!clipboardUrl.isNullOrBlank()) {

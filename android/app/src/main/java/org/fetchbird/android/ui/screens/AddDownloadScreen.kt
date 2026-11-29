@@ -72,7 +72,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.util.FormatUtils
@@ -127,7 +129,10 @@ fun AddDownloadScreen(
     var probed by remember { mutableStateOf<ProbeMetadata?>(null) }
     var probeError by remember { mutableStateOf<String?>(null) }
 
-    val storageStats = remember { SafManager.getStorageStats(context) }
+    var storageStats by remember { mutableStateOf(0L to 1L) }
+    LaunchedEffect(Unit) {
+        storageStats = withContext(Dispatchers.IO) { SafManager.getStorageStats(context) }
+    }
     val freeBytes = storageStats.first
     val totalBytes = storageStats.second.coerceAtLeast(1L)
     val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)

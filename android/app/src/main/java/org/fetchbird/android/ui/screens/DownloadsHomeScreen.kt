@@ -623,7 +623,6 @@ fun DownloadsHomeScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DownloadTransferCard(
     item: DownloadItem,
@@ -645,17 +644,21 @@ private fun DownloadTransferCard(
         item.status == DownloadStatus.PROBING ||
         item.status == DownloadStatus.VERIFYING ||
         item.status == DownloadStatus.COMMITTING
+    val hostLabel = remember(item.sourceUrl) { FormatUtils.extractHost(item.sourceUrl) }
+    val sizeLabel = remember(item.downloadedBytes, item.totalBytes) {
+        if (item.totalBytes != null) {
+            "${FormatUtils.formatBytes(item.downloadedBytes)} / ${FormatUtils.formatBytes(item.totalBytes)}"
+        } else {
+            FormatUtils.formatBytes(item.downloadedBytes)
+        }
+    }
 
     FetchBirdCard(
         containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
         borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
-        modifier = Modifier
-            .clip(FetchBirdShapes.Card)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+        onClick = onClick,
+        onLongClick = onLongClick
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
             Row(
@@ -706,11 +709,6 @@ private fun DownloadTransferCard(
                                 textColor = statusSpec.fg,
                                 containerColor = statusSpec.bg
                             )
-                            val sizeLabel = if (item.totalBytes != null) {
-                                "${FormatUtils.formatBytes(item.downloadedBytes)} / ${FormatUtils.formatBytes(item.totalBytes)}"
-                            } else {
-                                FormatUtils.formatBytes(item.downloadedBytes)
-                            }
                             Text(
                                 text = sizeLabel,
                                 style = FetchbirdType.MonoMetricSm,
@@ -930,7 +928,7 @@ private fun DownloadTransferCard(
                     }
                     DownloadStatus.COMPLETED -> {
                         Text(
-                            text = FormatUtils.extractHost(item.sourceUrl),
+                            text = hostLabel,
                             style = FetchbirdType.Supporting,
                             color = FetchbirdTokens.OnSurfaceVariant,
                             maxLines = 1,
@@ -949,7 +947,7 @@ private fun DownloadTransferCard(
                     }
                     else -> {
                         Text(
-                            text = FormatUtils.extractHost(item.sourceUrl),
+                            text = hostLabel,
                             style = FetchbirdType.Supporting,
                             color = FetchbirdTokens.OnSurfaceVariant,
                             maxLines = 1,

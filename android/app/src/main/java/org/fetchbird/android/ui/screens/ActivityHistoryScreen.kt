@@ -617,7 +617,6 @@ fun ActivityHistoryScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompletedHistoryCard(
     item: DownloadItem,
@@ -634,9 +633,8 @@ private fun CompletedHistoryCard(
         containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
         borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
-        modifier = Modifier
-            .clip(FetchBirdShapes.Card)
-            .combinedClickable(onClick = onOpenDetail, onLongClick = onLongClick)
+        onClick = onOpenDetail,
+        onLongClick = onLongClick
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
             Row(
@@ -763,7 +761,6 @@ private fun CompletedHistoryCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FailedHistoryCard(
     item: DownloadItem,
@@ -779,9 +776,8 @@ private fun FailedHistoryCard(
         containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
         borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
-        modifier = Modifier
-            .clip(FetchBirdShapes.Card)
-            .combinedClickable(onClick = onOpenDetail, onLongClick = onLongClick)
+        onClick = onOpenDetail,
+        onLongClick = onLongClick
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
             Row(

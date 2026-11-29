@@ -29,11 +29,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,11 +44,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -161,8 +167,10 @@ private fun FetchbirdAppRoot(
     val scope = rememberCoroutineScope()
     val navController = rememberNavController()
 
-    val isOnline by app.networkMonitor.isConnected.collectAsState()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { MainTabRoutes.size })
+    val currentPageState = remember(pagerState) {
+        derivedStateOf { pagerState.currentPage.coerceIn(0, MainTabRoutes.lastIndex) }
+    }
     val downloadsListState = rememberLazyListState()
     val queueListState = rememberLazyListState()
     val activityListState = rememberLazyListState()
@@ -200,8 +208,6 @@ private fun FetchbirdAppRoot(
         }
     }
 
-    val activeMainRoute = MainTabRoutes[pagerState.currentPage.coerceIn(0, MainTabRoutes.lastIndex)]
-
     val startDest = remember(settingsState.onboardingCompleted) {
         if (settingsState.onboardingCompleted) {
             FetchbirdRoutes.DOWNLOADS_HOME
@@ -210,226 +216,59 @@ private fun FetchbirdAppRoot(
         }
     }
 
-    val tabSubtitle = when (activeMainRoute) {
-        FetchbirdRoutes.DOWNLOADS_HOME -> "Downloads"
-        FetchbirdRoutes.QUEUE_MANAGEMENT -> "Queue"
-        FetchbirdRoutes.ACTIVITY_HISTORY -> "Activity"
-        FetchbirdRoutes.SETTINGS -> "Settings"
-        else -> "FetchBird"
-    }
-    val hasDownloads by remember {
-        app.transferEngine.downloadsState.map { it.isNotEmpty() }.distinctUntilChanged()
-    }.collectAsState(initial = app.transferEngine.downloadsState.value.isNotEmpty())
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: startDest
+    val isMainTabsActive = currentRoute == FetchbirdRoutes.DOWNLOADS_HOME
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(FetchbirdTokens.Background)
     ) {
+        MainTabsLayer(
+            app = app,
+            settingsState = settingsState,
+            isMainTabsActive = isMainTabsActive,
+            pagerState = pagerState,
+            currentPageState = currentPageState,
+            scope = scope,
+            navController = navController,
+            downloadsListState = downloadsListState,
+            queueListState = queueListState,
+            activityListState = activityListState,
+            settingsListState = settingsListState,
+            clipboardUrl = clipboardUrl,
+            onClearClipboardUrl = { clipboardUrl = null },
+            onPrepareAddDownload = { url -> pendingAddUrl = url },
+            onPickSafDirectory = { safTreeLauncher.launch(null) }
+        )
+
         NavHost(
             navController = navController,
             startDestination = startDest,
             enterTransition = {
                 slideInHorizontally(
                     initialOffsetX = { it / 4 },
-                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-                ) + fadeIn(animationSpec = tween(durationMillis = 150))
+                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                ) + fadeIn(animationSpec = tween(durationMillis = 110))
             },
             exitTransition = { ExitTransition.None },
             popEnterTransition = { EnterTransition.None },
             popExitTransition = {
                 slideOutHorizontally(
                     targetOffsetX = { it / 4 },
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                ) + fadeOut(animationSpec = tween(durationMillis = 150))
+                    animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing)
+                ) + fadeOut(animationSpec = tween(durationMillis = 110))
             }
         ) {
-            composable(FetchbirdRoutes.DOWNLOADS_HOME) {
-                BackHandler(enabled = pagerState.currentPage != 0) {
-                    scope.launch { pagerState.scrollToPage(0) }
-                }
-
-                Scaffold(
-                    containerColor = FetchbirdTokens.Background,
-                    topBar = {
-                        FetchbirdMainTopBar(
-                            activeRoute = activeMainRoute,
-                            screenTitle = tabSubtitle,
-                            isOnline = isOnline,
-                            onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
-                            onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
-                            onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
-                            onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
-                            onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
-                            onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) }
-                        )
-                    },
-                    bottomBar = {
-                        FetchbirdBottomNavBar(
-                            currentRoute = activeMainRoute,
-                            onNavigate = { route ->
-                                val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
-                                if (pagerState.currentPage != idx) {
-                                    scope.launch {
-                                        if (kotlin.math.abs(pagerState.currentPage - idx) == 1) {
-                                            pagerState.animateScrollToPage(idx)
-                                        } else {
-                                            pagerState.scrollToPage(idx)
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    },
-                    floatingActionButton = {
-                        if (pagerState.currentPage == 0 && hasDownloads) {
-                            FetchbirdAddFab(onClick = {
-                                pendingAddUrl = null
-                                navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
-                            })
-                        }
-                    }
-                ) { innerPadding ->
-                    HorizontalPager(
-                        state = pagerState,
-                        userScrollEnabled = true,
-                        beyondViewportPageCount = 3,
-                        key = { it },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) { page ->
-                        val isPageVisible = pagerState.currentPage == page
-                        when (page) {
-                            0 -> {
-                                val downloadsFlow = remember(isPageVisible) {
-                                    if (isPageVisible) app.transferEngine.downloadsState
-                                    else MutableStateFlow(app.transferEngine.downloadsState.value)
-                                }
-                                val downloads by downloadsFlow.collectAsState()
-                                val networkStatus by app.networkMonitor.status.collectAsState()
-                                val speedHistory by app.transferEngine.aggregateSpeedHistory.collectAsState()
-                                val peakSpeedBps by app.transferEngine.peakSpeedFlow.collectAsState()
-
-                                DownloadsHomeScreen(
-                                    downloads = downloads,
-                                    networkStatus = networkStatus,
-                                    speedHistory = speedHistory,
-                                    peakSpeedBps = peakSpeedBps,
-                                    clipboardUrl = clipboardUrl,
-                                    onCaptureClipboard = { url ->
-                                        pendingAddUrl = url
-                                        clipboardUrl = null
-                                        navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
-                                    },
-                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
-                                    onOpenConflict = { id -> navController.navigate(FetchbirdRoutes.storageConflict(id)) },
-                                    onPause = { id -> app.transferEngine.pauseDownload(id) },
-                                    onResume = { id -> app.transferEngine.resumeDownload(id) },
-                                    onCancel = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
-                                    onDelete = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
-                                    onAddClick = {
-                                        pendingAddUrl = null
-                                        navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
-                                    },
-                                    onBatchImportClick = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
-                                    listState = downloadsListState,
-                                    onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
-                                )
-                            }
-
-                            1 -> {
-                                val downloadsFlow = remember(isPageVisible) {
-                                    if (isPageVisible) app.transferEngine.downloadsState
-                                    else MutableStateFlow(app.transferEngine.downloadsState.value)
-                                }
-                                val downloads by downloadsFlow.collectAsState()
-                                QueueManagementScreen(
-                                    downloads = downloads,
-                                    settingsState = settingsState,
-                                    onToggleAutoSchedule = { v -> app.settings.update { it.copy(autoScheduleEnabled = v) } },
-                                    onChangeMaxConcurrent = { v -> app.settings.update { it.copy(maxConcurrentTasks = v) } },
-                                    onTogglePauseCellular = { v -> app.settings.update { it.copy(pauseQueueOnCellular = v) } },
-                                    onTogglePauseBatteryLow = { v -> app.settings.update { it.copy(pauseIfBatteryLow = v) } },
-                                    onPromotePriority = { id, p -> app.transferEngine.updatePriority(id, p) },
-                                    onPauseItem = { id -> app.transferEngine.pauseDownload(id) },
-                                    onResumeItem = { id -> app.transferEngine.resumeDownload(id) },
-                                    onRemoveItem = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
-                                    onStartQueue = { app.transferEngine.startQueue() },
-                                    onPauseAll = { app.transferEngine.pauseAllActive() },
-                                    onClearCompleted = { app.transferEngine.clearCompleted() },
-                                    onOpenScheduleRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
-                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
-                                    listState = queueListState
-                                )
-                            }
-
-                            2 -> {
-                                val downloadsFlow = remember(isPageVisible) {
-                                    if (isPageVisible) app.transferEngine.downloadsState
-                                    else MutableStateFlow(app.transferEngine.downloadsState.value)
-                                }
-                                val eventsFlow = remember(isPageVisible) {
-                                    if (isPageVisible) app.transferEngine.eventsState
-                                    else MutableStateFlow(app.transferEngine.eventsState.value)
-                                }
-                                val downloads by downloadsFlow.collectAsState()
-                                val events by eventsFlow.collectAsState()
-                                ActivityHistoryScreen(
-                                    downloads = downloads,
-                                    events = events,
-                                    onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
-                                    onRetryItem = { id -> app.transferEngine.resumeDownload(id) },
-                                    onDeleteItem = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
-                                    onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
-                                    onPurgeEvents = { app.transferEngine.purgeEvents() },
-                                    listState = activityListState,
-                                    onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
-                                )
-                            }
-
-                            else -> {
-                                SettingsScreen(
-                                    settingsState = settingsState,
-                                    rustEngineVersion = remember { app.transferEngine.getRustEngineVersion() },
-                                    onChangeThreadsPerTask = { v -> app.settings.update { it.copy(defaultThreadsPerTask = v) } },
-                                    onToggleDynamicRealloc = { v -> app.settings.update { it.copy(dynamicRangeReallocation = v) } },
-                                    onTogglePrealloc = { v -> app.settings.update { it.copy(preallocateDiskSpace = v) } },
-                                    onToggleWifiOnlyLarge = { v -> app.settings.update { it.copy(wifiOnlyLargeFiles = v) } },
-                                    onToggleDarkTheme = { v ->
-                                        val nextMode = if (v) ThemeMode.DARK else ThemeMode.LIGHT
-                                        app.settings.update { it.copy(themeMode = nextMode, darkThemeEnabled = v) }
-                                    },
-                                    onSelectThemeMode = { mode ->
-                                        app.settings.update {
-                                            it.copy(
-                                                themeMode = mode,
-                                                darkThemeEnabled = mode == ThemeMode.DARK
-                                            )
-                                        }
-                                    },
-                                    onCycleSpeedLimit = {
-                                        val steps = listOf(0L, 1024L * 1024L, 5L * 1024L * 1024L, 10L * 1024L * 1024L, 25L * 1024L * 1024L)
-                                        val curIdx = steps.indexOf(settingsState.speedLimitBytesPerSec)
-                                        val nextLimit = steps[(curIdx + 1) % steps.size]
-                                        app.settings.update { it.copy(speedLimitBytesPerSec = nextLimit) }
-                                    },
-                                    onSelectSpeedLimit = { limitBps ->
-                                        app.settings.update { it.copy(speedLimitBytesPerSec = limitBps) }
-                                    },
-                                    onPickSafDirectory = { safTreeLauncher.launch(null) },
-                                    onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
-                                    onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
-                                    onOpenBearerHeaders = { navController.navigate(FetchbirdRoutes.bearerHeaders("default")) },
-                                    onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
-                                    onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) },
-                                    onUpdateExtractors = { app.transferEngine.updateSocialExtractors() },
-                                    listState = settingsListState
-                                )
-                            }
-                        }
-                    }
-                }
+            composable(
+                route = FetchbirdRoutes.DOWNLOADS_HOME,
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None }
+            ) {
+                // Rendered persistently in MainTabsLayer underneath NavHost.
             }
 
             composable(
@@ -437,7 +276,7 @@ private fun FetchbirdAppRoot(
                 enterTransition = {
                     slideInVertically(
                         initialOffsetY = { fullHeight -> fullHeight },
-                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
                     )
                 },
                 exitTransition = { ExitTransition.None },
@@ -445,7 +284,7 @@ private fun FetchbirdAppRoot(
                 popExitTransition = {
                     slideOutVertically(
                         targetOffsetY = { fullHeight -> fullHeight },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
                     )
                 }
             ) {
@@ -702,4 +541,283 @@ private fun FetchbirdAppRoot(
                 }
             }
         }
+}
+
+@Composable
+private fun MainTabsLayer(
+    app: FetchBirdApp,
+    settingsState: AppSettingsState,
+    isMainTabsActive: Boolean,
+    pagerState: PagerState,
+    currentPageState: State<Int>,
+    scope: CoroutineScope,
+    navController: NavController,
+    downloadsListState: androidx.compose.foundation.lazy.LazyListState,
+    queueListState: androidx.compose.foundation.lazy.LazyListState,
+    activityListState: androidx.compose.foundation.lazy.LazyListState,
+    settingsListState: androidx.compose.foundation.lazy.LazyListState,
+    clipboardUrl: String?,
+    onClearClipboardUrl: () -> Unit,
+    onPrepareAddDownload: (String?) -> Unit,
+    onPickSafDirectory: () -> Unit
+) {
+    Scaffold(
+        containerColor = FetchbirdTokens.Background,
+        topBar = {
+            MainTopBarSlot(
+                app = app,
+                isMainTabsActive = isMainTabsActive,
+                currentPageState = currentPageState,
+                navController = navController
+            )
+        },
+        bottomBar = {
+            MainBottomBarSlot(
+                isMainTabsActive = isMainTabsActive,
+                currentPageState = currentPageState,
+                pagerState = pagerState,
+                scope = scope
+            )
+        },
+        floatingActionButton = {
+            MainFabSlot(
+                app = app,
+                isMainTabsActive = isMainTabsActive,
+                currentPageState = currentPageState,
+                onAddClick = {
+                    onPrepareAddDownload(null)
+                    navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                }
+            )
+        }
+    ) { innerPadding ->
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = isMainTabsActive,
+            beyondViewportPageCount = 1,
+            key = { it },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) { page ->
+            val isPageVisible = isMainTabsActive && currentPageState.value == page
+            when (page) {
+                0 -> {
+                    val downloadsFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.transferEngine.downloadsState
+                        else MutableStateFlow(app.transferEngine.downloadsState.value)
+                    }
+                    val networkStatusFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.networkMonitor.status
+                        else MutableStateFlow(app.networkMonitor.status.value)
+                    }
+                    val speedHistoryFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.transferEngine.aggregateSpeedHistory
+                        else MutableStateFlow(app.transferEngine.aggregateSpeedHistory.value)
+                    }
+                    val peakSpeedFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.transferEngine.peakSpeedFlow
+                        else MutableStateFlow(app.transferEngine.peakSpeedFlow.value)
+                    }
+                    val downloads by downloadsFlow.collectAsState()
+                    val networkStatus by networkStatusFlow.collectAsState()
+                    val speedHistory by speedHistoryFlow.collectAsState()
+                    val peakSpeedBps by peakSpeedFlow.collectAsState()
+
+                    DownloadsHomeScreen(
+                        downloads = downloads,
+                        networkStatus = networkStatus,
+                        speedHistory = speedHistory,
+                        peakSpeedBps = peakSpeedBps,
+                        clipboardUrl = clipboardUrl,
+                        onCaptureClipboard = { url ->
+                            onPrepareAddDownload(url)
+                            onClearClipboardUrl()
+                            navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                        },
+                        onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
+                        onOpenConflict = { id -> navController.navigate(FetchbirdRoutes.storageConflict(id)) },
+                        onPause = { id -> app.transferEngine.pauseDownload(id) },
+                        onResume = { id -> app.transferEngine.resumeDownload(id) },
+                        onCancel = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
+                        onDelete = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
+                        onAddClick = {
+                            onPrepareAddDownload(null)
+                            navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+                        },
+                        onBatchImportClick = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
+                        listState = downloadsListState,
+                        onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
+                    )
+                }
+
+                1 -> {
+                    val downloadsFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.transferEngine.downloadsState
+                        else MutableStateFlow(app.transferEngine.downloadsState.value)
+                    }
+                    val downloads by downloadsFlow.collectAsState()
+                    QueueManagementScreen(
+                        downloads = downloads,
+                        settingsState = settingsState,
+                        onToggleAutoSchedule = { v -> app.settings.update { it.copy(autoScheduleEnabled = v) } },
+                        onChangeMaxConcurrent = { v -> app.settings.update { it.copy(maxConcurrentTasks = v) } },
+                        onTogglePauseCellular = { v -> app.settings.update { it.copy(pauseQueueOnCellular = v) } },
+                        onTogglePauseBatteryLow = { v -> app.settings.update { it.copy(pauseIfBatteryLow = v) } },
+                        onPromotePriority = { id, p -> app.transferEngine.updatePriority(id, p) },
+                        onPauseItem = { id -> app.transferEngine.pauseDownload(id) },
+                        onResumeItem = { id -> app.transferEngine.resumeDownload(id) },
+                        onRemoveItem = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
+                        onStartQueue = { app.transferEngine.startQueue() },
+                        onPauseAll = { app.transferEngine.pauseAllActive() },
+                        onClearCompleted = { app.transferEngine.clearCompleted() },
+                        onOpenScheduleRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+                        onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
+                        listState = queueListState
+                    )
+                }
+
+                2 -> {
+                    val downloadsFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.transferEngine.downloadsState
+                        else MutableStateFlow(app.transferEngine.downloadsState.value)
+                    }
+                    val eventsFlow = remember(isPageVisible) {
+                        if (isPageVisible) app.transferEngine.eventsState
+                        else MutableStateFlow(app.transferEngine.eventsState.value)
+                    }
+                    val downloads by downloadsFlow.collectAsState()
+                    val events by eventsFlow.collectAsState()
+                    ActivityHistoryScreen(
+                        downloads = downloads,
+                        events = events,
+                        onOpenDetail = { id -> navController.navigate(FetchbirdRoutes.detail(id)) },
+                        onRetryItem = { id -> app.transferEngine.resumeDownload(id) },
+                        onDeleteItem = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
+                        onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+                        onPurgeEvents = { app.transferEngine.purgeEvents() },
+                        listState = activityListState,
+                        onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
+                    )
+                }
+
+                else -> {
+                    val rustEngineVersion by app.transferEngine.rustEngineVersionState.collectAsState()
+                    SettingsScreen(
+                        settingsState = settingsState,
+                        rustEngineVersion = rustEngineVersion,
+                        onChangeThreadsPerTask = { v -> app.settings.update { it.copy(defaultThreadsPerTask = v) } },
+                        onToggleDynamicRealloc = { v -> app.settings.update { it.copy(dynamicRangeReallocation = v) } },
+                        onTogglePrealloc = { v -> app.settings.update { it.copy(preallocateDiskSpace = v) } },
+                        onToggleWifiOnlyLarge = { v -> app.settings.update { it.copy(wifiOnlyLargeFiles = v) } },
+                        onToggleDarkTheme = { v ->
+                            val nextMode = if (v) ThemeMode.DARK else ThemeMode.LIGHT
+                            app.settings.update { it.copy(themeMode = nextMode, darkThemeEnabled = v) }
+                        },
+                        onSelectThemeMode = { mode ->
+                            app.settings.update {
+                                it.copy(
+                                    themeMode = mode,
+                                    darkThemeEnabled = mode == ThemeMode.DARK
+                                )
+                            }
+                        },
+                        onCycleSpeedLimit = {
+                            val steps = listOf(0L, 1024L * 1024L, 5L * 1024L * 1024L, 10L * 1024L * 1024L, 25L * 1024L * 1024L)
+                            val curIdx = steps.indexOf(settingsState.speedLimitBytesPerSec)
+                            val nextLimit = steps[(curIdx + 1) % steps.size]
+                            app.settings.update { it.copy(speedLimitBytesPerSec = nextLimit) }
+                        },
+                        onSelectSpeedLimit = { limitBps ->
+                            app.settings.update { it.copy(speedLimitBytesPerSec = limitBps) }
+                        },
+                        onPickSafDirectory = onPickSafDirectory,
+                        onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+                        onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
+                        onOpenBearerHeaders = { navController.navigate(FetchbirdRoutes.bearerHeaders("default")) },
+                        onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+                        onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) },
+                        onUpdateExtractors = { app.transferEngine.updateSocialExtractors() },
+                        listState = settingsListState
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainTopBarSlot(
+    app: FetchBirdApp,
+    isMainTabsActive: Boolean,
+    currentPageState: State<Int>,
+    navController: NavController
+) {
+    val activeMainRoute = MainTabRoutes[currentPageState.value]
+    val tabSubtitle = when (activeMainRoute) {
+        FetchbirdRoutes.DOWNLOADS_HOME -> "Downloads"
+        FetchbirdRoutes.QUEUE_MANAGEMENT -> "Queue"
+        FetchbirdRoutes.ACTIVITY_HISTORY -> "Activity"
+        FetchbirdRoutes.SETTINGS -> "Settings"
+        else -> "FetchBird"
+    }
+    val isOnlineFlow = remember(isMainTabsActive) {
+        if (isMainTabsActive) app.networkMonitor.isConnected
+        else MutableStateFlow(app.networkMonitor.isConnected.value)
+    }
+    val isOnline by isOnlineFlow.collectAsState()
+
+    FetchbirdMainTopBar(
+        activeRoute = activeMainRoute,
+        screenTitle = tabSubtitle,
+        isOnline = isOnline,
+        onOpenBrowser = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
+        onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
+        onOpenScheduledRules = { navController.navigate(FetchbirdRoutes.SCHEDULED_RULES) },
+        onOpenAuthVault = { navController.navigate(FetchbirdRoutes.authVault("default")) },
+        onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
+        onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) }
+    )
+}
+
+@Composable
+private fun MainBottomBarSlot(
+    isMainTabsActive: Boolean,
+    currentPageState: State<Int>,
+    pagerState: PagerState,
+    scope: CoroutineScope
+) {
+    val currentPage = currentPageState.value
+    BackHandler(enabled = isMainTabsActive && currentPage != 0) {
+        scope.launch { pagerState.scrollToPage(0) }
+    }
+    FetchbirdBottomNavBar(
+        currentRoute = MainTabRoutes[currentPage],
+        onNavigate = { route ->
+            val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
+            if (currentPage != idx) {
+                scope.launch { pagerState.scrollToPage(idx) }
+            }
+        }
+    )
+}
+
+@Composable
+private fun MainFabSlot(
+    app: FetchBirdApp,
+    isMainTabsActive: Boolean,
+    currentPageState: State<Int>,
+    onAddClick: () -> Unit
+) {
+    val hasDownloads by remember(isMainTabsActive) {
+        if (isMainTabsActive) {
+            app.transferEngine.downloadsState.map { it.isNotEmpty() }.distinctUntilChanged()
+        } else {
+            MutableStateFlow(app.transferEngine.downloadsState.value.isNotEmpty())
+        }
+    }.collectAsState(initial = app.transferEngine.downloadsState.value.isNotEmpty())
+
+    if (currentPageState.value == 0 && hasDownloads) {
+        FetchbirdAddFab(onClick = onAddClick)
+    }
 }

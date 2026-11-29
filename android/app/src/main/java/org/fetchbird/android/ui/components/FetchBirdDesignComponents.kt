@@ -2,9 +2,11 @@ package org.fetchbird.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,22 +70,34 @@ import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FetchBirdCard(
     modifier: Modifier = Modifier,
     containerColor: Color = FetchbirdTokens.Surface,
     borderColor: Color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(FetchBirdSpacing.Lg),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val baseMod = modifier.fillMaxWidth()
-    val clickMod = if (onClick != null) {
-        baseMod
-            .clip(FetchBirdShapes.Card)
-            .clickable(role = Role.Button, onClick = onClick)
-    } else {
-        baseMod
+    val clickMod = when {
+        onLongClick != null -> {
+            baseMod
+                .clip(FetchBirdShapes.Card)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = { onClick?.invoke() },
+                    onLongClick = onLongClick
+                )
+        }
+        onClick != null -> {
+            baseMod
+                .clip(FetchBirdShapes.Card)
+                .clickable(role = Role.Button, onClick = onClick)
+        }
+        else -> baseMod
     }
     Surface(
         modifier = clickMod,

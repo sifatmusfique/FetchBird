@@ -127,6 +127,8 @@ class TransferEngine(
     private val queueMutex = Mutex()
     private val peakAggregateSpeed = MutableStateFlow(0L)
     val peakSpeedFlow: StateFlow<Long> = peakAggregateSpeed.asStateFlow()
+    private val _rustEngineVersion = MutableStateFlow("FetchBird Rust Engine")
+    val rustEngineVersionState: StateFlow<String> = _rustEngineVersion.asStateFlow()
 
     val downloadsFlow: Flow<List<DownloadItem>> = combine(
         downloadDao.getAllDownloads(),
@@ -223,13 +225,15 @@ class TransferEngine(
                     )
                 }
             }
+            val rustVer = getRustEngineVersion()
+            _rustEngineVersion.value = rustVer
             logEvent(
                 downloadId = "system",
                 taskLabel = "core",
                 level = EventLevel.INFO,
                 domain = "Rust Engine",
                 eventType = "ENGINE_INIT",
-                message = "Engine ready (${getRustEngineVersion()}). SQLite WAL + staging journal reconciled."
+                message = "Engine ready ($rustVer). SQLite WAL + staging journal reconciled."
             )
         }
     }

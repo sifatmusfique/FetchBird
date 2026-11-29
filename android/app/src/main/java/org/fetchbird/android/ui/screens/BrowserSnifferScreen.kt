@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.SniffedMediaItem
 import org.fetchbird.android.domain.util.FormatUtils
@@ -102,6 +105,16 @@ fun BrowserSnifferScreen(
     var pageProgress by remember { mutableIntStateOf(100) }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var mountWebView by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        delay(120L)
+        mountWebView = true
+    }
+
+    BackHandler(enabled = webViewRef?.canGoBack() == true) {
+        webViewRef?.goBack()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -329,50 +342,66 @@ fun BrowserSnifferScreen(
                             .height(260.dp)
                             .clip(FetchBirdShapes.Card)
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = false
-                                    settings.allowFileAccess = false
-                                    CookieManager.getInstance().setAcceptCookie(true)
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                            if (url != null) addressUrl = url
-                                            pageProgress = 35
-                                        }
-
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            if (url != null) addressUrl = url
-                                            pageProgress = 100
-                                        }
-
-                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                            val reqUrl = request?.url?.toString()
-                                            if (reqUrl != null) {
-                                                classifySniffedUrl(reqUrl, null)?.let { onRecordMedia(it) }
+                        if (mountWebView) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = false
+                                        settings.allowFileAccess = false
+                                        CookieManager.getInstance().setAcceptCookie(true)
+                                        webViewClient = object : WebViewClient() {
+                                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                                if (url != null) addressUrl = url
+                                                pageProgress = 35
                                             }
-                                            return super.shouldInterceptRequest(view, request)
+
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                if (url != null) addressUrl = url
+                                                pageProgress = 100
+                                            }
+
+                                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                                val reqUrl = request?.url?.toString()
+                                                if (reqUrl != null) {
+                                                    classifySniffedUrl(reqUrl, null)?.let { onRecordMedia(it) }
+                                                }
+                                                return super.shouldInterceptRequest(view, request)
+                                            }
                                         }
+                                        setDownloadListener(DownloadListener { dlUrl, _, _, mimetype, contentLength ->
+                                            val detected = SniffedMediaItem(
+                                                id = UUID.randomUUID().toString(),
+                                                url = dlUrl,
+                                                filename = FormatUtils.extractFilenameFromUrl(dlUrl),
+                                                mimeType = mimetype ?: "application/octet-stream",
+                                                category = if (mimetype?.startsWith("video/") == true) "RAW MP4" else "ARCHIVE",
+                                                sizeBytes = contentLength.takeIf { it > 0L },
+                                                qualityLabel = "Direct download"
+                                            )
+                                            onRecordMedia(detected)
+                                        })
+                                        loadUrl(activePageUrl)
+                                        webViewRef = this
                                     }
-                                    setDownloadListener(DownloadListener { dlUrl, _, _, mimetype, contentLength ->
-                                        val detected = SniffedMediaItem(
-                                            id = UUID.randomUUID().toString(),
-                                            url = dlUrl,
-                                            filename = FormatUtils.extractFilenameFromUrl(dlUrl),
-                                            mimeType = mimetype ?: "application/octet-stream",
-                                            category = if (mimetype?.startsWith("video/") == true) "RAW MP4" else "ARCHIVE",
-                                            sizeBytes = contentLength.takeIf { it > 0L },
-                                            qualityLabel = "Direct download"
-                                        )
-                                        onRecordMedia(detected)
-                                    })
-                                    loadUrl(activePageUrl)
-                                    webViewRef = this
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                },
+                                onRelease = { wv ->
+                                    runCatching {
+                                        wv.stopLoading()
+                                        wv.onPause()
+                                        wv.destroy()
+                                    }
+                                    webViewRef = null
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(FetchbirdTokens.SurfaceContainer)
+                            )
+                        }
                     }
                 }
             }

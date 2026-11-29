@@ -202,6 +202,9 @@ class TransferEngine(
 
     fun reconcileOnStartup() {
         scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { SafManager.ensurePublicFetchBirdDirectory(context) }
+            }
             val interrupted = downloadDao.getInFlightOrQueued()
             for (item in interrupted) {
                 if (item.state == DownloadStatus.RUNNING.name || item.state == DownloadStatus.PROBING.name) {
@@ -1312,12 +1315,66 @@ class TransferEngine(
             }
         }
 
-        // Fallback to app-private downloads directory (no broad storage permission required)
+        if (commitToPublicDownloads(entity, stagingFile)) {
+            return
+        }
+
+        // Fallback to app-private downloads directory only if MediaStore insertion fails
         val destFile = File(localDownloadsDir, FormatUtils.nextAutoRenameFilename(entity.displayName, localDownloadsDir.list()?.toSet() ?: emptySet()))
         stagingFile.copyTo(destFile, overwrite = true)
         stagingFile.delete()
         val fileUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", destFile).toString()
         finalizeCompletion(entity, destFile.name, fileUri, destFile.length())
+    }
+
+    private suspend fun commitToPublicDownloads(entity: DownloadEntity, stagingFile: File): Boolean {
+        SafManager.ensurePublicFetchBirdDirectory(context)
+        val mime = SafManager.resolveMimeType(entity.displayName, entity.contentType)
+        val mediaUri = SafManager.createPublicDownloadEntry(context, entity.displayName, mime) ?: return false
+        when (val result = SafCommitAdapter.commitStagedFile(context, stagingFile, mediaUri, stagingFile.length())) {
+            is SafCommitResult.Success -> {
+                val resolvedName = SafManager.finalizePublicDownloadEntry(context, mediaUri) ?: entity.displayName
+                if (settings.state.value.autoGenerateSha256Manifest) {
+                    runCatching {
+                        val digest = entity.checksumComputed ?: computeFileDigest(stagingFile, "SHA-256")
+                        SafManager.createPublicDownloadEntry(context, "$resolvedName.sha256", "text/plain")?.let { sidecarUri ->
+                            try {
+                                context.contentResolver.openOutputStream(sidecarUri)?.use { out ->
+                                    out.write("$digest  $resolvedName\n".toByteArray())
+                                }
+                                SafManager.finalizePublicDownloadEntry(context, sidecarUri)
+                            } catch (t: Throwable) {
+                                SafManager.deleteDocument(context, sidecarUri)
+                                throw t
+                            }
+                        }
+                    }
+                }
+                stagingFile.delete()
+                finalizeCompletion(entity, resolvedName, mediaUri.toString(), result.bytesCommitted)
+            }
+            is SafCommitResult.PermissionRevoked -> {
+                SafManager.deleteDocument(context, mediaUri)
+                markFailed(entity, "ERR_SAF_REVOKED", "Storage permission revoked. Reselect destination folder.")
+            }
+            is SafCommitResult.SizeMismatch -> {
+                SafManager.deleteDocument(context, mediaUri)
+                markFailed(entity, "ERR_SIZE_MISMATCH", "Size mismatch during MediaStore commit (${result.actual} != ${result.expected}).")
+            }
+            is SafCommitResult.IoError -> {
+                SafManager.deleteDocument(context, mediaUri)
+                markFailed(entity, "ERR_MEDIASTORE_IO", result.message)
+            }
+            is SafCommitResult.SourceMissing -> {
+                SafManager.deleteDocument(context, mediaUri)
+                markFailed(entity, "ERR_STAGING_MISSING", "Staged cache missing.")
+            }
+            is SafCommitResult.Cancelled -> {
+                SafManager.deleteDocument(context, mediaUri)
+                downloadDao.updateState(entity.id, DownloadStatus.CANCELED.name)
+            }
+        }
+        return true
     }
 
     suspend fun resolveConflict(downloadId: String, policy: ConflictPolicy, newTreeUri: Uri? = null) = withContext(Dispatchers.IO) {

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.fetchbird.android.domain.model.ScheduleRules
+import org.fetchbird.android.storage.saf.SafManager
 
 enum class ThemeMode {
     SYSTEM,
@@ -42,7 +43,7 @@ data class AppSettingsState(
     val pauseIfBatteryLow: Boolean = true,
     val autoScheduleEnabled: Boolean = true,
     val defaultSafTreeUri: String? = null,
-    val defaultSafDisplayPath: String = "/storage/emulated/0/Download/Fetchbird",
+    val defaultSafDisplayPath: String = SafManager.DEFAULT_PUBLIC_DISPLAY_PATH,
     val strictSafCommitGate: Boolean = true,
     val autoGenerateSha256Manifest: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -74,6 +75,16 @@ class AppSettings(context: Context) {
         val ssids = ssidRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         val legacyDark = if (prefs.contains("dark_theme")) prefs.getBoolean("dark_theme", true) else null
         val resolvedMode = ThemeMode.fromStored(prefs.getString("theme_mode", null), legacyDark)
+        val defaultTreeUri = prefs.getString("saf_tree_uri", null)
+        val rawDisplayPath = prefs.getString("saf_display_path", SafManager.DEFAULT_PUBLIC_DISPLAY_PATH)
+        val normalizedDisplayPath = if (
+            defaultTreeUri == null &&
+            (rawDisplayPath.isNullOrBlank() || rawDisplayPath.equals("/storage/emulated/0/Download/Fetchbird", ignoreCase = true))
+        ) {
+            SafManager.DEFAULT_PUBLIC_DISPLAY_PATH
+        } else {
+            rawDisplayPath ?: SafManager.DEFAULT_PUBLIC_DISPLAY_PATH
+        }
         return AppSettingsState(
             onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
             defaultThreadsPerTask = prefs.getInt("default_threads", 8).coerceIn(1, 16),
@@ -85,9 +96,8 @@ class AppSettings(context: Context) {
             pauseQueueOnCellular = prefs.getBoolean("pause_cellular", true),
             pauseIfBatteryLow = prefs.getBoolean("pause_low_battery", true),
             autoScheduleEnabled = prefs.getBoolean("auto_schedule", true),
-            defaultSafTreeUri = prefs.getString("saf_tree_uri", null),
-            defaultSafDisplayPath = prefs.getString("saf_display_path", "/storage/emulated/0/Download/Fetchbird")
-                ?: "/storage/emulated/0/Download/Fetchbird",
+            defaultSafTreeUri = defaultTreeUri,
+            defaultSafDisplayPath = normalizedDisplayPath,
             strictSafCommitGate = prefs.getBoolean("strict_saf_gate", true),
             autoGenerateSha256Manifest = prefs.getBoolean("auto_sha256_manifest", true),
             themeMode = resolvedMode,

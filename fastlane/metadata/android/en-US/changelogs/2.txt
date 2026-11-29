@@ -1,0 +1,5 @@
+FetchBird v0.1.1:
+- Automatically initialize /storage/emulated/0/Download/FetchBird on app startup via MediaStore
+- Commit default downloads (and optional .sha256 sidecars) directly to public Download/FetchBird when no custom SAF folder is selected
+- Support deleting MediaStore-backed downloaded files seamlessly from History and batch delete
+- Fix cross-platform Rust integration tests so CI runs green across Linux and Windows

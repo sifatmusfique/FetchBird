@@ -241,7 +241,31 @@ class TransferEngine(
         }
     }
 
-    suspend fun updateSocialExtractors(): String = socialExtractor.updateExtractors()
+    suspend fun updateSocialExtractors(): String {
+        return try {
+            val result = socialExtractor.updateExtractors()
+            logEvent(
+                downloadId = "system",
+                taskLabel = "extractors",
+                level = EventLevel.INFO,
+                domain = "Social Extractor",
+                eventType = "EXTRACTOR_UPDATE",
+                message = result
+            )
+            result
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            logEvent(
+                downloadId = "system",
+                taskLabel = "extractors",
+                level = EventLevel.WARN,
+                domain = "Social Extractor",
+                eventType = "EXTRACTOR_UPDATE_FAILED",
+                message = "Extractor update failed: ${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+            )
+            throw t
+        }
+    }
 
     suspend fun probeUrl(rawUrl: String, overrideHeaders: Map<String, String> = emptyMap()): Result<ProbeMetadata> {
         val trimmed = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()

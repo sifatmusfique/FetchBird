@@ -12,6 +12,10 @@
 -keep class com.fasterxml.jackson.** { *; }
 -dontwarn com.fasterxml.jackson.**
 
+# Apache Commons Compress & IO used by youtubedl-android ZipUtils (ExtraFieldUtils uses reflection)
+-keep class org.apache.commons.** { *; }
+-dontwarn org.apache.commons.**
+
 # Room database entities & generated impls
 -keep class org.fetchbird.android.data.local.** { *; }
 

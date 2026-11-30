@@ -5,6 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -118,6 +123,12 @@ private enum class HomeSortOrder(val label: String) {
     SPEED("Fastest first")
 }
 
+private data class HomeOverviewStats(
+    val aggregateSpeed: Long,
+    val activeConnections: Int,
+    val counts: Map<HomeFilter, Int>
+)
+
 @Composable
 fun DownloadsHomeScreen(
     downloads: List<DownloadItem>,
@@ -130,6 +141,7 @@ fun DownloadsHomeScreen(
     onOpenConflict: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
+    onRedownload: (String) -> Unit = {},
     onCancel: (String) -> Unit,
     onDelete: (String) -> Unit,
     onAddClick: () -> Unit,
@@ -147,33 +159,46 @@ fun DownloadsHomeScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
-    val activeDownloads = remember(downloads) {
-        downloads.filter {
-            it.status == DownloadStatus.RUNNING ||
-                it.status == DownloadStatus.PROBING ||
-                it.status == DownloadStatus.VERIFYING ||
-                it.status == DownloadStatus.COMMITTING
-        }
-    }
-    val aggregateSpeed = remember(activeDownloads) { activeDownloads.sumOf { it.speedBytesPerSec } }
-    val activeConnections = remember(activeDownloads) { activeDownloads.sumOf { it.workerCount } }
-
-    val counts = remember(downloads, activeDownloads) {
-        mapOf(
-            HomeFilter.ALL to downloads.size,
-            HomeFilter.ACTIVE to activeDownloads.size,
-            HomeFilter.QUEUED to downloads.count {
-                it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PAUSED
-            },
-            HomeFilter.COMPLETED to downloads.count { it.status == DownloadStatus.COMPLETED },
-            HomeFilter.FAILED to downloads.count {
-                it.status == DownloadStatus.FAILED ||
-                    it.status == DownloadStatus.CANCELED ||
-                    it.status == DownloadStatus.CONFLICT ||
-                    it.status == DownloadStatus.RETRY_WAIT
+    val overviewStats = remember(downloads) {
+        var activeCount = 0
+        var queuedCount = 0
+        var completedCount = 0
+        var failedCount = 0
+        var speedSum = 0L
+        var connSum = 0
+        for (item in downloads) {
+            when (item.status) {
+                DownloadStatus.RUNNING,
+                DownloadStatus.PROBING,
+                DownloadStatus.VERIFYING,
+                DownloadStatus.COMMITTING -> {
+                    activeCount++
+                    speedSum += item.speedBytesPerSec
+                    connSum += item.workerCount
+                }
+                DownloadStatus.QUEUED,
+                DownloadStatus.PAUSED -> queuedCount++
+                DownloadStatus.COMPLETED -> completedCount++
+                DownloadStatus.FAILED,
+                DownloadStatus.CANCELED,
+                DownloadStatus.CONFLICT,
+                DownloadStatus.RETRY_WAIT -> failedCount++
+                else -> Unit
             }
+        }
+        HomeOverviewStats(
+            aggregateSpeed = speedSum,
+            activeConnections = connSum,
+            counts = mapOf(
+                HomeFilter.ALL to downloads.size,
+                HomeFilter.ACTIVE to activeCount,
+                HomeFilter.QUEUED to queuedCount,
+                HomeFilter.COMPLETED to completedCount,
+                HomeFilter.FAILED to failedCount
+            )
         )
     }
+    val counts = overviewStats.counts
 
     val filtered = remember(downloads, selectedFilter, searchQuery, sortOrder) {
         downloads
@@ -292,140 +317,15 @@ fun DownloadsHomeScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Md)
         ) {
-            // Real Transfer Overview Card
-            FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = FetchBirdSpacing.Sm)
-                        ) {
-                            val netIcon = when {
-                                !networkStatus.isConnected -> Icons.Outlined.WifiOff
-                                networkStatus.isWifi -> Icons.Outlined.Wifi
-                                else -> Icons.Outlined.SignalCellularAlt
-                            }
-                            Icon(
-                                imageVector = netIcon,
-                                contentDescription = null,
-                                tint = if (networkStatus.isConnected) FetchbirdTokens.Primary else FetchbirdTokens.StatusWarning,
-                                modifier = Modifier.size(FetchBirdIconSizes.Sm)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = networkStatus.displayLabel,
-                                style = FetchbirdType.Supporting,
-                                fontWeight = FontWeight.Medium,
-                                color = FetchbirdTokens.OnSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(FetchBirdShapes.Badge)
-                                .background(
-                                    if (activeConnections > 0) FetchbirdTokens.PrimaryContainer
-                                    else FetchbirdTokens.SurfaceContainer
-                                )
-                                .padding(horizontal = FetchBirdSpacing.Sm, vertical = 4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (activeConnections > 0) FetchbirdTokens.Primary
-                                        else FetchbirdTokens.Outline
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (activeConnections == 1) "1 active connection" else "$activeConnections active connections",
-                                style = FetchbirdType.Supporting,
-                                fontWeight = FontWeight.Medium,
-                                color = if (activeConnections > 0) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(FetchBirdSpacing.Md))
-
-                    val (speedNum, speedUnit) = FormatUtils.formatSpeedNumber(aggregateSpeed)
-                    val hasRealSpeedSamples = remember(speedHistory) { speedHistory.any { it > 0L } }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = FetchBirdSpacing.Md)
-                        ) {
-                            Text(
-                                text = "Download speed",
-                                style = FetchbirdType.Supporting,
-                                color = FetchbirdTokens.OnSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    text = speedNum,
-                                    style = FetchbirdType.MonoMetricLg,
-                                    color = if (aggregateSpeed > 0L) FetchbirdTokens.Primary else FetchbirdTokens.OnSurface
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = speedUnit,
-                                    style = FetchbirdType.MonoMetricSm,
-                                    color = FetchbirdTokens.OnSurfaceVariant,
-                                    modifier = Modifier.padding(bottom = 5.dp)
-                                )
-                            }
-                        }
-
-                        Column(horizontalAlignment = Alignment.End) {
-                            if (hasRealSpeedSamples) {
-                                SpeedSparklineCanvas(
-                                    samples = speedHistory,
-                                    modifier = Modifier
-                                        .width(104.dp)
-                                        .height(32.dp)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                            }
-                            if (peakSpeedBps > 0L) {
-                                Text(
-                                    text = "Peak ${FormatUtils.formatSpeed(peakSpeedBps)}",
-                                    style = FetchbirdType.MonoMetricSm,
-                                    color = FetchbirdTokens.OnSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            } else {
-                                Text(
-                                    text = if (downloads.isEmpty()) "Ready" else "Idle",
-                                    style = FetchbirdType.Supporting,
-                                    color = FetchbirdTokens.OnSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // Real Transfer Overview Card (isolated so speed ticks don't recompose filters or list)
+            TransferOverviewCard(
+                networkStatus = networkStatus,
+                activeConnections = overviewStats.activeConnections,
+                aggregateSpeed = overviewStats.aggregateSpeed,
+                speedHistory = speedHistory,
+                peakSpeedBps = peakSpeedBps,
+                hasDownloads = downloads.isNotEmpty()
+            )
 
             // Search and Sort Bar
             SearchField(
@@ -599,36 +499,196 @@ fun DownloadsHomeScreen(
         } else {
             items(filtered, key = { it.id }, contentType = { "download_card" }) { item ->
                 val isSelected = item.id in selectedIds
+                val itemModifier = Modifier.animateItem(
+                    fadeInSpec = tween(durationMillis = 160),
+                    fadeOutSpec = tween(durationMillis = 140),
+                    placementSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
                 DownloadTransferCard(
+                    modifier = itemModifier,
                     item = item,
                     isSelectionMode = isSelectionMode,
                     isSelected = isSelected,
-                    onClick = {
-                        if (isSelectionMode) {
-                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
-                        } else if (item.status == DownloadStatus.CONFLICT) {
-                            onOpenConflict(item.id)
-                        } else {
-                            onOpenDetail(item.id)
+                    onClick = remember(item.id, item.status, isSelectionMode, isSelected) {
+                        {
+                            if (isSelectionMode) {
+                                selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                            } else if (item.status == DownloadStatus.CONFLICT) {
+                                onOpenConflict(item.id)
+                            } else {
+                                onOpenDetail(item.id)
+                            }
                         }
                     },
-                    onLongClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                    onLongClick = remember(item.id, isSelected) {
+                        {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                        }
                     },
-                    onPause = { onPause(item.id) },
-                    onResume = { onResume(item.id) },
-                    onCancel = { onCancel(item.id) },
-                    onCopyLink = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Download URL", item.sourceUrl))
-                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                    onPause = remember(item.id) { { onPause(item.id) } },
+                    onResume = remember(item.id) { { onResume(item.id) } },
+                    onRedownload = remember(item.id) { { onRedownload(item.id) } },
+                    onCancel = remember(item.id) { { onCancel(item.id) } },
+                    onCopyLink = remember(item.id, item.sourceUrl) {
+                        {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Download URL", item.sourceUrl))
+                            Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                        }
                     },
-                    onRequestDelete = { pendingDeleteItem = item }
+                    onRequestDelete = remember(item) { { pendingDeleteItem = item } }
                 )
             }
         }
     }
+    }
+}
+
+@Composable
+private fun TransferOverviewCard(
+    networkStatus: NetworkStatus,
+    activeConnections: Int,
+    aggregateSpeed: Long,
+    speedHistory: List<Long>,
+    peakSpeedBps: Long,
+    hasDownloads: Boolean
+) {
+    FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Sm)
+                ) {
+                    val netIcon = when {
+                        !networkStatus.isConnected -> Icons.Outlined.WifiOff
+                        networkStatus.isWifi -> Icons.Outlined.Wifi
+                        else -> Icons.Outlined.SignalCellularAlt
+                    }
+                    Icon(
+                        imageVector = netIcon,
+                        contentDescription = null,
+                        tint = if (networkStatus.isConnected) FetchbirdTokens.Primary else FetchbirdTokens.StatusWarning,
+                        modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = networkStatus.displayLabel,
+                        style = FetchbirdType.Supporting,
+                        fontWeight = FontWeight.Medium,
+                        color = FetchbirdTokens.OnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(FetchBirdShapes.Badge)
+                        .background(
+                            if (activeConnections > 0) FetchbirdTokens.PrimaryContainer
+                            else FetchbirdTokens.SurfaceContainer
+                        )
+                        .padding(horizontal = FetchBirdSpacing.Sm, vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (activeConnections > 0) FetchbirdTokens.Primary
+                                else FetchbirdTokens.Outline
+                            )
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (activeConnections == 1) "1 active connection" else "$activeConnections active connections",
+                        style = FetchbirdType.Supporting,
+                        fontWeight = FontWeight.Medium,
+                        color = if (activeConnections > 0) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(FetchBirdSpacing.Md))
+
+            val (speedNum, speedUnit) = FormatUtils.formatSpeedNumber(aggregateSpeed)
+            val hasRealSpeedSamples = remember(speedHistory) { speedHistory.any { it > 0L } }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = FetchBirdSpacing.Md)
+                ) {
+                    Text(
+                        text = "Download speed",
+                        style = FetchbirdType.Supporting,
+                        color = FetchbirdTokens.OnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = speedNum,
+                            style = FetchbirdType.MonoMetricLg,
+                            color = if (aggregateSpeed > 0L) FetchbirdTokens.Primary else FetchbirdTokens.OnSurface
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = speedUnit,
+                            style = FetchbirdType.MonoMetricSm,
+                            color = FetchbirdTokens.OnSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 5.dp)
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    if (hasRealSpeedSamples) {
+                        SpeedSparklineCanvas(
+                            samples = speedHistory,
+                            modifier = Modifier
+                                .width(104.dp)
+                                .height(32.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    if (peakSpeedBps > 0L) {
+                        Text(
+                            text = "Peak ${FormatUtils.formatSpeed(peakSpeedBps)}",
+                            style = FetchbirdType.MonoMetricSm,
+                            color = FetchbirdTokens.OnSurfaceVariant,
+                            maxLines = 1
+                        )
+                    } else {
+                        Text(
+                            text = if (hasDownloads) "Idle" else "Ready",
+                            style = FetchbirdType.Supporting,
+                            color = FetchbirdTokens.OnSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -641,13 +701,15 @@ private fun DownloadTransferCard(
     onLongClick: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onRedownload: () -> Unit,
     onCancel: () -> Unit,
     onCopyLink: () -> Unit,
-    onRequestDelete: () -> Unit
+    onRequestDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var showOverflow by remember(item.id) { mutableStateOf(false) }
 
-    val fileIcon = resolveFileIcon(item)
+    val fileIcon = remember(item.displayName, item.contentType) { resolveFileIcon(item) }
     val statusSpec = resolveStatusSpec(item.status)
     val isActive = item.status == DownloadStatus.RUNNING ||
         item.status == DownloadStatus.PROBING ||
@@ -663,6 +725,7 @@ private fun DownloadTransferCard(
     }
 
     FetchBirdCard(
+        modifier = modifier,
         containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer.copy(alpha = 0.28f) else FetchbirdTokens.Surface,
         borderColor = if (isSelected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f),
         contentPadding = PaddingValues(FetchBirdSpacing.Lg),
@@ -799,6 +862,18 @@ private fun DownloadTransferCard(
                                     onClick()
                                 }
                             )
+                            if (item.status == DownloadStatus.COMPLETED || item.status == DownloadStatus.CANCELED) {
+                                DropdownMenuItem(
+                                    text = { Text("Redownload", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, tint = FetchbirdTokens.Primary)
+                                    },
+                                    onClick = {
+                                        showOverflow = false
+                                        onRedownload()
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Copy link", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
                                 leadingIcon = {
@@ -839,8 +914,13 @@ private fun DownloadTransferCard(
 
             // Progress bar & live metrics for non-completed or in-progress transfers
             if (item.status != DownloadStatus.COMPLETED && item.status != DownloadStatus.CANCELED) {
+                val animatedProgress by animateFloatAsState(
+                    targetValue = item.progressFraction.coerceIn(0f, 1f),
+                    animationSpec = tween(durationMillis = 360, easing = LinearOutSlowInEasing),
+                    label = "dl_progress_${item.id}"
+                )
                 LinearProgressIndicator(
-                    progress = { item.progressFraction.coerceIn(0f, 1f) },
+                    progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)

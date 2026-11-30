@@ -1,6 +1,11 @@
 package org.fetchbird.android.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -78,6 +83,7 @@ import org.fetchbird.android.ui.components.SettingsToggleRow
 import org.fetchbird.android.ui.components.StatusIndicator
 import org.fetchbird.android.ui.theme.FetchBirdDimensions
 import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdMotion
 import org.fetchbird.android.ui.theme.FetchBirdShapes
 import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
@@ -362,7 +368,11 @@ fun QueueManagementScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = settingsExpanded) {
+                AnimatedVisibility(
+                    visible = settingsExpanded,
+                    enter = expandVertically(tween(220, easing = FetchBirdMotion.EmphasizedDecelerate)) + fadeIn(tween(160)),
+                    exit = shrinkVertically(tween(180, easing = FetchBirdMotion.EmphasizedAccelerate)) + fadeOut(tween(120))
+                ) {
                     SettingsGroup {
                         // Accessible Max Simultaneous Stepper (48dp touch targets)
                         Column(

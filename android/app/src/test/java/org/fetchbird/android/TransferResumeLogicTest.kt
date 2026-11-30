@@ -126,4 +126,63 @@ class TransferResumeLogicTest {
         )
         assertEquals(null, tooSmall)
     }
+
+    @Test
+    fun `computeEtaSeconds computes stable rolling ceiling ETA and rejects bogus extremes`() {
+        // 10 MB remaining at ~2.0 MB/s -> 5s (ceiling)
+        assertEquals(
+            5L,
+            TransferResumePlanner.computeEtaSeconds(
+                downloadedBytes = 6L * 1024 * 1024,
+                totalBytes = 16L * 1024 * 1024,
+                recentSpeedsBps = listOf(2L * 1024 * 1024, 2L * 1024 * 1024)
+            )
+        )
+        // Small remaining < speed rounds up to 1s instead of 0s
+        assertEquals(
+            1L,
+            TransferResumePlanner.computeEtaSeconds(
+                downloadedBytes = 15_500_000L,
+                totalBytes = 16_000_000L,
+                recentSpeedsBps = listOf(2_000_000L)
+            )
+        )
+        // Done -> null
+        assertEquals(
+            null,
+            TransferResumePlanner.computeEtaSeconds(
+                downloadedBytes = 16_000_000L,
+                totalBytes = 16_000_000L,
+                recentSpeedsBps = listOf(2_000_000L)
+            )
+        )
+        // Stalled (<1024 B/s) -> null
+        assertEquals(
+            null,
+            TransferResumePlanner.computeEtaSeconds(
+                downloadedBytes = 1_000_000L,
+                totalBytes = 16_000_000L,
+                recentSpeedsBps = listOf(512L)
+            )
+        )
+        // >99h -> null
+        assertEquals(
+            null,
+            TransferResumePlanner.computeEtaSeconds(
+                downloadedBytes = 0L,
+                totalBytes = 10_000_000_000L,
+                recentSpeedsBps = listOf(2_048L)
+            )
+        )
+        // Unknown total falls back safely
+        assertEquals(
+            42L,
+            TransferResumePlanner.computeEtaSeconds(
+                downloadedBytes = 1_000_000L,
+                totalBytes = null,
+                recentSpeedsBps = listOf(2_000_000L),
+                fallbackEtaSec = 42L
+            )
+        )
+    }
 }

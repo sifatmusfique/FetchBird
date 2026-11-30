@@ -284,21 +284,33 @@ object SocialUrlClassifier {
         RegexOption.IGNORE_CASE
     )
 
+    private val ytDlpTotalSizeRegex = Regex(
+        """of\s+~?\s*([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|KB|MB|GB)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val aria2cTotalSizeRegex = Regex(
+        """/\s*([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|KB|MB|GB)\s*\(""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ytDlpEtaRegex = Regex(
+        """ETA\s+(?:(\d+):)?(\d+):(\d+)"""
+    )
+
+    private val aria2cEtaRegex = Regex(
+        """ETA:\s*(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?"""
+    )
+
     internal fun isTransferProgressLine(line: String): Boolean {
         val trimmed = line.trimStart()
         return trimmed.startsWith("[download]") || trimmed.startsWith("[#")
     }
 
-    internal fun parseYtDlpSpeedBytesPerSec(line: String): Long? {
-        val trimmed = line.trimStart()
-        val match = when {
-            trimmed.startsWith("[download]") -> ytDlpSpeedRegex.find(trimmed)
-            trimmed.startsWith("[#") -> aria2cSpeedRegex.find(trimmed)
-            else -> null
-        } ?: return null
-        val value = match.groupValues[1].toDoubleOrNull() ?: return null
+    private fun parseSizeTokenBytes(valueStr: String, unitStr: String): Long? {
+        val value = valueStr.toDoubleOrNull() ?: return null
         if (value <= 0.0) return null
-        val multiplier = when (match.groupValues[2].lowercase(Locale.ROOT)) {
+        val multiplier = when (unitStr.lowercase(Locale.ROOT)) {
             "b" -> 1.0
             "kib" -> 1024.0
             "mib" -> 1024.0 * 1024.0
@@ -309,6 +321,53 @@ object SocialUrlClassifier {
             else -> return null
         }
         return (value * multiplier).toLong().coerceAtLeast(1L)
+    }
+
+    internal fun parseYtDlpSpeedBytesPerSec(line: String): Long? {
+        val trimmed = line.trimStart()
+        val match = when {
+            trimmed.startsWith("[download]") -> ytDlpSpeedRegex.find(trimmed)
+            trimmed.startsWith("[#") -> aria2cSpeedRegex.find(trimmed)
+            else -> null
+        } ?: return null
+        return parseSizeTokenBytes(match.groupValues[1], match.groupValues[2])
+    }
+
+    internal fun parseTotalBytesFromProgressLine(line: String): Long? {
+        val trimmed = line.trimStart()
+        val match = when {
+            trimmed.startsWith("[download]") -> ytDlpTotalSizeRegex.find(trimmed)
+            trimmed.startsWith("[#") -> aria2cTotalSizeRegex.find(trimmed)
+            else -> null
+        } ?: return null
+        return parseSizeTokenBytes(match.groupValues[1], match.groupValues[2])
+    }
+
+    internal fun parseEtaSecondsFromProgressLine(line: String): Long? {
+        val trimmed = line.trimStart()
+        return when {
+            trimmed.startsWith("[download]") -> {
+                val m = ytDlpEtaRegex.find(trimmed) ?: return null
+                val hrs = m.groupValues[1].toLongOrNull() ?: 0L
+                val mins = m.groupValues[2].toLongOrNull() ?: 0L
+                val secs = m.groupValues[3].toLongOrNull() ?: 0L
+                val total = (hrs * 3600L) + (mins * 60L) + secs
+                total.takeIf { it > 0L }
+            }
+            trimmed.startsWith("[#") -> {
+                val m = aria2cEtaRegex.find(trimmed) ?: return null
+                val hStr = m.groupValues[1]
+                val mStr = m.groupValues[2]
+                val sStr = m.groupValues[3]
+                if (hStr.isEmpty() && mStr.isEmpty() && sStr.isEmpty()) return null
+                val hrs = hStr.toLongOrNull() ?: 0L
+                val mins = mStr.toLongOrNull() ?: 0L
+                val secs = sStr.toLongOrNull() ?: 0L
+                val total = (hrs * 3600L) + (mins * 60L) + secs
+                total.takeIf { it > 0L }
+            }
+            else -> null
+        }
     }
 
     internal fun smoothSpeedBps(previousSmoothed: Long, rawSample: Long): Long {
@@ -332,9 +391,14 @@ object SocialUrlClassifier {
         val dur = durationSeconds?.takeIf { it > 0L }
 
         fun estimateAudioSize(): Long? {
-            val topAudio = rawFormats
-                .filter { !it.hasVideo && it.hasAudio }
-                .maxWithOrNull(compareBy<SocialRawFormat> { it.fileSizeBytes ?: 0L }.thenBy { it.abrKbps })
+            val allAudio = rawFormats.filter { !it.hasVideo && it.hasAudio }
+            val preferredAudio = allAudio.filter { it.ext.equals("m4a", true) }.ifEmpty { allAudio }
+            val topAudio = preferredAudio
+                .maxWithOrNull(
+                    compareBy<SocialRawFormat> { (it.fileSizeBytes ?: 0L) > 0L }
+                        .thenBy { it.abrKbps }
+                        .thenBy { it.fileSizeBytes ?: 0L }
+                )
                 ?: return null
             val direct = topAudio.fileSizeBytes?.takeIf { it > 0L }
             if (direct != null) return direct
@@ -345,8 +409,17 @@ object SocialUrlClassifier {
         val bestAudioSize = estimateAudioSize()
 
         fun estimateForMaxHeight(maxH: Int?): Long? {
-            val candidates = rawFormats.filter { it.hasVideo && (maxH == null || it.height in 1..maxH) }
-            val topVideo = candidates.maxByOrNull { it.height } ?: return null
+            val allCandidates = rawFormats.filter { it.hasVideo && (maxH == null || it.height in 1..maxH) }
+            val candidates = allCandidates.filter { it.ext.equals("mp4", true) }.ifEmpty { allCandidates }
+            val maxMatchedHeight = candidates.maxOfOrNull { it.height } ?: return null
+            val topVideo = candidates
+                .filter { it.height == maxMatchedHeight }
+                .maxWithOrNull(
+                    compareBy<SocialRawFormat> { (it.fileSizeBytes ?: 0L) > 0L }
+                        .thenBy { it.fileSizeBytes ?: 0L }
+                        .thenBy { it.tbrKbps }
+                )
+                ?: return null
             val vSize = topVideo.fileSizeBytes?.takeIf { it > 0L }
                 ?: topVideo.tbrKbps.takeIf { it > 0 }?.let { kbps -> dur?.let { (kbps.toLong() * 125L) * it } }
                 ?: return null
@@ -620,7 +693,7 @@ class SocialMediaExtractor(private val context: Context) {
         speedLimitBytesPerSec: Long,
         workerCount: Int = 16,
         isCancelled: () -> Boolean = { false },
-        onProgress: suspend (progressPct: Float, downloadedBytes: Long, speedBps: Long, etaSeconds: Long?) -> Unit
+        onProgress: suspend (progressPct: Float, downloadedBytes: Long, totalBytesHint: Long?, speedBps: Long, etaSeconds: Long?) -> Unit
     ): File = withContext(Dispatchers.IO) {
         ensureInitialized()
         workDir.mkdirs()
@@ -691,8 +764,15 @@ class SocialMediaExtractor(private val context: Context) {
             val lastTickAt = AtomicLong(startNow)
             val lastTickPartBytes = AtomicLong(getActivePartBytes(workDir))
             val smoothedSpeedRef = AtomicLong(0L)
+            val activeStreamTotalRef = AtomicLong(0L)
             val lastPctRef = AtomicReference(0f)
             val lastEtaRef = AtomicReference<Long?>(null)
+
+            fun currentTotalHint(): Long? {
+                val activeTotal = activeStreamTotalRef.get()
+                if (activeTotal <= 0L) return null
+                return getCompletedMediaBytes(workDir) + activeTotal
+            }
 
             activeWithTracking {
                 coroutineScope {
@@ -711,7 +791,7 @@ class SocialMediaExtractor(private val context: Context) {
                             val rawSample = (delta * 1000L) / dt
                             val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
                             smoothedSpeedRef.set(smoothed)
-                            onProgress(lastPctRef.get(), getWorkDirBytes(workDir), smoothed, lastEtaRef.get())
+                            onProgress(lastPctRef.get(), getWorkDirBytes(workDir), currentTotalHint(), smoothed, lastEtaRef.get())
                         }
                     }
                     try {
@@ -724,9 +804,14 @@ class SocialMediaExtractor(private val context: Context) {
                             if (parsedLineSpeed == null && rawLine.startsWith("[download]") && !rawLine.contains("%")) {
                                 return@execute
                             }
+                            val parsedTotal = SocialUrlClassifier.parseTotalBytesFromProgressLine(rawLine)
+                            if (parsedTotal != null && parsedTotal > 0L) {
+                                activeStreamTotalRef.set(parsedTotal)
+                            }
                             val now = SystemClock.elapsedRealtime()
                             val clampedPct = progress.coerceIn(0f, 100f)
-                            val cleanEta = etaInSeconds.takeIf { it >= 0L }
+                            val cleanEta = SocialUrlClassifier.parseEtaSecondsFromProgressLine(rawLine)
+                                ?: etaInSeconds.takeIf { it > 0L }
                             lastPctRef.set(clampedPct)
                             lastEtaRef.set(cleanEta)
                             val dt = now - lastTickAt.get()
@@ -742,8 +827,9 @@ class SocialMediaExtractor(private val context: Context) {
                                 lastCallbackAt.set(now)
                                 lastTickAt.set(now)
                                 lastTickPartBytes.set(activePartBytes)
+                                val combinedTotalHint = currentTotalHint()
                                 runBlocking {
-                                    onProgress(clampedPct, totalBytesOnDisk, smoothed, cleanEta)
+                                    onProgress(clampedPct, totalBytesOnDisk, combinedTotalHint, smoothed, cleanEta)
                                 }
                             }
                         }
@@ -985,6 +1071,22 @@ class SocialMediaExtractor(private val context: Context) {
                 !f.name.endsWith(".aria2", true) &&
                 !f.name.endsWith(".ytdl", true) &&
                 f.name.contains(".part", true)
+            ) {
+                total += actualDiskBytes(f)
+            }
+        }
+        return total
+    }
+
+    private fun getCompletedMediaBytes(dir: File): Long {
+        val files = dir.listFiles() ?: return 0L
+        var total = 0L
+        for (f in files) {
+            if (f.isFile &&
+                !f.name.contains(".part", true) &&
+                !f.name.endsWith(".aria2", true) &&
+                !f.name.endsWith(".ytdl", true) &&
+                !f.name.contains(".temp", true)
             ) {
                 total += actualDiskBytes(f)
             }

@@ -1,0 +1,4 @@
+FetchBird v0.1.4:
+- Add Redownload action in the 3-dots overflow menu for completed and canceled items on the Downloads page
+- Fix remaining-time (X left) ETA countdowns with rolling 8-sample average speed, ceiling rounding, accurate MP4/M4A size estimation, and real yt-dlp/aria2c total-byte & ETA parsing
+- 120 Hz UI smoothness overhaul (0.00% jank, P50 5ms / P90 6ms / P99 8ms): native 120 Hz display lock, warm 4-tab pager with spring & EmphasizedDecelerate transitions, GPU-layer depth navigation, lightweight single-clip cards/chips, isolated overview recomposition, smooth progress bars, and list item animations

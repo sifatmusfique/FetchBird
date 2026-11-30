@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,7 +15,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,8 +45,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import org.fetchbird.android.ui.theme.FetchBirdMotion
+import kotlin.math.abs
 import androidx.navigation.NavController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -96,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -135,6 +143,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         (application as FetchBirdApp).networkMonitor.refresh()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestMaxRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+            val currentMode = activeDisplay?.mode ?: return@runCatching
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: return@runCatching
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = bestMode.modeId
+                preferredRefreshRate = bestMode.refreshRate
+            }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -185,6 +209,7 @@ private fun FetchbirdAppRoot(
     var clipboardUrl by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
@@ -224,46 +249,68 @@ private fun FetchbirdAppRoot(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: startDest
     val isMainTabsActive = currentRoute == FetchbirdRoutes.DOWNLOADS_HOME
+    val overlayProgress by animateFloatAsState(
+        targetValue = if (isMainTabsActive) 0f else 1f,
+        animationSpec = tween(
+            durationMillis = if (isMainTabsActive) FetchBirdMotion.NavExitMs else FetchBirdMotion.NavEnterMs,
+            easing = FetchBirdMotion.EmphasizedDecelerate
+        ),
+        label = "main_layer_depth"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(FetchbirdTokens.Background)
     ) {
-        MainTabsLayer(
-            app = app,
-            settingsState = settingsState,
-            isMainTabsActive = isMainTabsActive,
-            pagerState = pagerState,
-            currentPageState = currentPageState,
-            scope = scope,
-            navController = navController,
-            downloadsListState = downloadsListState,
-            queueListState = queueListState,
-            activityListState = activityListState,
-            settingsListState = settingsListState,
-            clipboardUrl = clipboardUrl,
-            onClearClipboardUrl = { clipboardUrl = null },
-            onPrepareAddDownload = { url -> pendingAddUrl = url },
-            onPickSafDirectory = { safTreeLauncher.launch(null) }
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = overlayProgress
+                    if (p > 0.001f) {
+                        val s = 1f - (0.032f * p)
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - (0.14f * p)
+                    }
+                }
+        ) {
+            MainTabsLayer(
+                app = app,
+                settingsState = settingsState,
+                isMainTabsActive = isMainTabsActive,
+                pagerState = pagerState,
+                currentPageState = currentPageState,
+                scope = scope,
+                navController = navController,
+                downloadsListState = downloadsListState,
+                queueListState = queueListState,
+                activityListState = activityListState,
+                settingsListState = settingsListState,
+                clipboardUrl = clipboardUrl,
+                onClearClipboardUrl = { clipboardUrl = null },
+                onPrepareAddDownload = { url -> pendingAddUrl = url },
+                onPickSafDirectory = { safTreeLauncher.launch(null) }
+            )
+        }
 
         NavHost(
             navController = navController,
             startDestination = startDest,
             enterTransition = {
                 slideInHorizontally(
-                    initialOffsetX = { it / 4 },
-                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
-                ) + fadeIn(animationSpec = tween(durationMillis = 110))
+                    initialOffsetX = { it / 5 },
+                    animationSpec = tween(durationMillis = FetchBirdMotion.NavEnterMs, easing = FetchBirdMotion.EmphasizedDecelerate)
+                ) + fadeIn(animationSpec = tween(durationMillis = 180, easing = FetchBirdMotion.StandardEasing))
             },
             exitTransition = { ExitTransition.None },
             popEnterTransition = { EnterTransition.None },
             popExitTransition = {
                 slideOutHorizontally(
-                    targetOffsetX = { it / 4 },
-                    animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing)
-                ) + fadeOut(animationSpec = tween(durationMillis = 110))
+                    targetOffsetX = { it / 5 },
+                    animationSpec = tween(durationMillis = FetchBirdMotion.NavExitMs, easing = FetchBirdMotion.EmphasizedAccelerate)
+                ) + fadeOut(animationSpec = tween(durationMillis = 150))
             }
         ) {
             composable(
@@ -280,17 +327,17 @@ private fun FetchbirdAppRoot(
                 route = FetchbirdRoutes.ADD_DOWNLOAD,
                 enterTransition = {
                     slideInVertically(
-                        initialOffsetY = { fullHeight -> fullHeight },
-                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-                    )
+                        initialOffsetY = { fullHeight -> fullHeight / 3 },
+                        animationSpec = tween(durationMillis = FetchBirdMotion.NavEnterMs, easing = FetchBirdMotion.EmphasizedDecelerate)
+                    ) + fadeIn(animationSpec = tween(durationMillis = 170, easing = FetchBirdMotion.StandardEasing))
                 },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = {
                     slideOutVertically(
-                        targetOffsetY = { fullHeight -> fullHeight },
-                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-                    )
+                        targetOffsetY = { fullHeight -> fullHeight / 3 },
+                        animationSpec = tween(durationMillis = FetchBirdMotion.NavExitMs, easing = FetchBirdMotion.EmphasizedAccelerate)
+                    ) + fadeOut(animationSpec = tween(durationMillis = 140))
                 }
             ) {
                     AddDownloadScreen(
@@ -599,7 +646,7 @@ private fun MainTabsLayer(
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = isMainTabsActive,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = 3,
             key = { it },
             modifier = Modifier
                 .fillMaxSize()
@@ -644,6 +691,7 @@ private fun MainTabsLayer(
                         onOpenConflict = { id -> navController.navigate(FetchbirdRoutes.storageConflict(id)) },
                         onPause = { id -> app.transferEngine.pauseDownload(id) },
                         onResume = { id -> app.transferEngine.resumeDownload(id) },
+                        onRedownload = { id -> app.transferEngine.redownload(id) },
                         onCancel = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
                         onDelete = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
                         onAddClick = {
@@ -794,14 +842,38 @@ private fun MainBottomBarSlot(
 ) {
     val currentPage = currentPageState.value
     BackHandler(enabled = isMainTabsActive && currentPage != 0) {
-        scope.launch { pagerState.scrollToPage(0) }
+        scope.launch {
+            if (currentPage == 1) {
+                pagerState.animateScrollToPage(
+                    0,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                )
+            } else {
+                pagerState.animateScrollToPage(
+                    0,
+                    animationSpec = tween(durationMillis = FetchBirdMotion.TabSwitchMs, easing = FetchBirdMotion.EmphasizedDecelerate)
+                )
+            }
+        }
     }
     FetchbirdBottomNavBar(
         currentRoute = MainTabRoutes[currentPage],
         onNavigate = { route ->
             val idx = MainTabRoutes.indexOf(route).coerceAtLeast(0)
             if (currentPage != idx) {
-                scope.launch { pagerState.scrollToPage(idx) }
+                scope.launch {
+                    if (abs(currentPage - idx) == 1) {
+                        pagerState.animateScrollToPage(
+                            idx,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    } else {
+                        pagerState.animateScrollToPage(
+                            idx,
+                            animationSpec = tween(durationMillis = FetchBirdMotion.TabSwitchMs, easing = FetchBirdMotion.EmphasizedDecelerate)
+                        )
+                    }
+                }
             }
         }
     )

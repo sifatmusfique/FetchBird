@@ -154,4 +154,36 @@ class SocialMediaExtractorTest {
             SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[#a1b2c3 0B/20MiB(0%) CN:1 DL:0B]")
         )
     }
+
+    @Test
+    fun `parses real total bytes and eta from yt-dlp and aria2c lines`() {
+        assertEquals(
+            (336.9 * 1024 * 1024).toLong(),
+            SocialUrlClassifier.parseTotalBytesFromProgressLine("[download]  12.3% of ~ 336.9MiB at 10.0MiB/s ETA 00:30")
+        )
+        assertEquals(
+            (336.9 * 1024 * 1024).toLong(),
+            SocialUrlClassifier.parseTotalBytesFromProgressLine("[#1a2b3c 12MiB/336.9MiB(3%) CN:16 DL:14.2MiB ETA:23s]")
+        )
+        assertEquals(30L, SocialUrlClassifier.parseEtaSecondsFromProgressLine("[download]  12.3% of 100MiB at 2.5MiB/s ETA 00:30"))
+        assertEquals(3725L, SocialUrlClassifier.parseEtaSecondsFromProgressLine("[download]  1.0% of 1GiB at 100KiB/s ETA 1:02:05"))
+        assertEquals(3723L, SocialUrlClassifier.parseEtaSecondsFromProgressLine("[#1a2b3c 1MiB/20MiB(5%) CN:8 DL:1MiB ETA:1h2m3s]"))
+        assertEquals(45L, SocialUrlClassifier.parseEtaSecondsFromProgressLine("[#1a2b3c 1MiB/20MiB(5%) CN:8 DL:1MiB ETA:45s]"))
+        assertEquals(null, SocialUrlClassifier.parseEtaSecondsFromProgressLine("[#1a2b3c 20MiB/20MiB(100%) CN:1 DL:1MiB ETA:0s]"))
+        assertEquals(null, SocialUrlClassifier.parseTotalBytesFromProgressLine("[Merger] Merging formats into \"payload.mp4\""))
+        assertEquals(null, SocialUrlClassifier.parseEtaSecondsFromProgressLine("[ffmpeg] Writing file at 90.00MB/s ETA 00:05"))
+    }
+
+    @Test
+    fun `prefers mp4 exact file size over inflated non-mp4 bitrate estimates`() {
+        val raw = listOf(
+            SocialRawFormat(height = 1080, ext = "webm", hasVideo = true, hasAudio = false, fileSizeBytes = null, tbrKbps = 12_000),
+            SocialRawFormat(height = 1080, ext = "mp4", hasVideo = true, hasAudio = false, fileSizeBytes = 25_000_000L, tbrKbps = 2_000),
+            SocialRawFormat(height = 0, ext = "opus", hasVideo = false, hasAudio = true, fileSizeBytes = 8_000_000L, abrKbps = 160),
+            SocialRawFormat(height = 0, ext = "m4a", hasVideo = false, hasAudio = true, fileSizeBytes = 3_000_000L, abrKbps = 128)
+        )
+        val options = SocialUrlClassifier.buildFormatOptions(raw, durationSeconds = 1000L)
+        assertEquals(28_000_000L, options.first { it.id == "1080p" }.approxSizeBytes)
+        assertEquals(3_000_000L, options.first { it.id == "audio_m4a" }.approxSizeBytes)
+    }
 }

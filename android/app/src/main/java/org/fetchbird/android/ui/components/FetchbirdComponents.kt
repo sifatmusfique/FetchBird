@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -347,38 +348,38 @@ private data class BottomNavTab(
     val unselectedIcon: ImageVector
 )
 
+private val MainBottomTabs = listOf(
+    BottomNavTab(
+        route = FetchbirdRoutes.DOWNLOADS_HOME,
+        label = "Downloads",
+        selectedIcon = Icons.Filled.Download,
+        unselectedIcon = Icons.Outlined.Download
+    ),
+    BottomNavTab(
+        route = FetchbirdRoutes.QUEUE_MANAGEMENT,
+        label = "Queue",
+        selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
+        unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
+    ),
+    BottomNavTab(
+        route = FetchbirdRoutes.ACTIVITY_HISTORY,
+        label = "Activity",
+        selectedIcon = Icons.Filled.History,
+        unselectedIcon = Icons.Outlined.History
+    ),
+    BottomNavTab(
+        route = FetchbirdRoutes.SETTINGS,
+        label = "Settings",
+        selectedIcon = Icons.Filled.Settings,
+        unselectedIcon = Icons.Outlined.Settings
+    )
+)
+
 @Composable
 fun FetchbirdBottomNavBar(
     currentRoute: String,
     onNavigate: (String) -> Unit
 ) {
-    val tabs = listOf(
-        BottomNavTab(
-            route = FetchbirdRoutes.DOWNLOADS_HOME,
-            label = "Downloads",
-            selectedIcon = Icons.Filled.Download,
-            unselectedIcon = Icons.Outlined.Download
-        ),
-        BottomNavTab(
-            route = FetchbirdRoutes.QUEUE_MANAGEMENT,
-            label = "Queue",
-            selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
-            unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
-        ),
-        BottomNavTab(
-            route = FetchbirdRoutes.ACTIVITY_HISTORY,
-            label = "Activity",
-            selectedIcon = Icons.Filled.History,
-            unselectedIcon = Icons.Outlined.History
-        ),
-        BottomNavTab(
-            route = FetchbirdRoutes.SETTINGS,
-            label = "Settings",
-            selectedIcon = Icons.Filled.Settings,
-            unselectedIcon = Icons.Outlined.Settings
-        )
-    )
-
     Column {
         HorizontalDivider(thickness = 1.dp, color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f))
         NavigationBar(
@@ -386,7 +387,7 @@ fun FetchbirdBottomNavBar(
             tonalElevation = 0.dp,
             windowInsets = NavigationBarDefaults.windowInsets
         ) {
-            tabs.forEach { tab ->
+            MainBottomTabs.forEach { tab ->
                 val selected = currentRoute == tab.route
                 NavigationBarItem(
                     selected = selected,
@@ -517,24 +518,45 @@ fun SpeedSparklineCanvas(
     val fillPath = remember { Path() }
     val fillBrush = remember(fillTopColor) { Brush.verticalGradient(listOf(fillTopColor, Color.Transparent)) }
     Canvas(modifier = modifier) {
-        val pts = if (samples.isEmpty()) listOf(0L, 0L) else if (samples.size == 1) listOf(samples[0], samples[0]) else samples
-        val maxVal = (pts.maxOrNull() ?: 1L).coerceAtLeast(1L).toFloat()
+        val count = samples.size
         val w = size.width
         val h = size.height
-        val stepX = w / (pts.size - 1).coerceAtLeast(1)
+        var maxVal = 1L
+        for (i in 0 until count) {
+            val v = samples[i]
+            if (v > maxVal) maxVal = v
+        }
+        val maxF = maxVal.toFloat()
 
         linePath.reset()
         fillPath.reset()
-        pts.forEachIndexed { idx, v ->
-            val x = idx * stepX
-            val y = h - ((v.toFloat() / maxVal) * (h * 0.85f)) - (h * 0.05f)
-            if (idx == 0) {
-                linePath.moveTo(x, y)
-                fillPath.moveTo(x, h)
-                fillPath.lineTo(x, y)
-            } else {
-                linePath.lineTo(x, y)
-                fillPath.lineTo(x, y)
+        if (count == 0) {
+            val y = h - (h * 0.05f)
+            linePath.moveTo(0f, y)
+            linePath.lineTo(w, y)
+            fillPath.moveTo(0f, h)
+            fillPath.lineTo(0f, y)
+            fillPath.lineTo(w, y)
+        } else if (count == 1) {
+            val y = h - ((samples[0].toFloat() / maxF) * (h * 0.85f)) - (h * 0.05f)
+            linePath.moveTo(0f, y)
+            linePath.lineTo(w, y)
+            fillPath.moveTo(0f, h)
+            fillPath.lineTo(0f, y)
+            fillPath.lineTo(w, y)
+        } else {
+            val stepX = w / (count - 1)
+            for (idx in 0 until count) {
+                val x = idx * stepX
+                val y = h - ((samples[idx].toFloat() / maxF) * (h * 0.85f)) - (h * 0.05f)
+                if (idx == 0) {
+                    linePath.moveTo(x, y)
+                    fillPath.moveTo(x, h)
+                    fillPath.lineTo(x, y)
+                } else {
+                    linePath.lineTo(x, y)
+                    fillPath.lineTo(x, y)
+                }
             }
         }
         fillPath.lineTo(w, h)
@@ -549,7 +571,8 @@ fun SpeedSparklineCanvas(
             color = lineColor,
             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        val lastY = h - ((pts.last().toFloat() / maxVal) * (h * 0.85f)) - (h * 0.05f)
+        val lastSample = if (count > 0) samples[count - 1].toFloat() else 0f
+        val lastY = h - ((lastSample / maxF) * (h * 0.85f)) - (h * 0.05f)
         drawCircle(color = dotColor, radius = 3.5.dp.toPx(), center = Offset(w, lastY))
     }
 }
@@ -602,63 +625,57 @@ fun FetchbirdToggleRow(
     leadingIcon: ImageVector? = null,
     leadingTint: Color = FetchbirdTokens.Primary
 ) {
-    Surface(
-        color = FetchbirdTokens.Surface,
-        shape = FetchBirdShapes.Button,
-        border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f)),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(FetchBirdShapes.Button)
+            .background(FetchbirdTokens.Surface)
+            .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f), FetchBirdShapes.Button)
             .toggleable(
                 value = checked,
                 role = Role.Switch,
                 onValueChange = onCheckedChange
             )
+            .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Md),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Md),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (leadingIcon != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(FetchBirdShapes.Chip)
-                            .background(FetchbirdTokens.SurfaceContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = leadingIcon,
-                            contentDescription = null,
-                            tint = leadingTint,
-                            modifier = Modifier.size(FetchBirdIconSizes.Sm)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(FetchBirdSpacing.Md))
+            if (leadingIcon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(FetchBirdShapes.Chip)
+                        .background(FetchbirdTokens.SurfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = leadingTint,
+                        modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                    )
                 }
-                Column {
-                    Text(text = title, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
-                    Text(text = subtitle, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
-                }
+                Spacer(modifier = Modifier.width(FetchBirdSpacing.Md))
             }
-            Switch(
-                checked = checked,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = FetchbirdTokens.OnPrimary,
-                    checkedTrackColor = FetchbirdTokens.Primary,
-                    uncheckedThumbColor = FetchbirdTokens.OnSurfaceVariant,
-                    uncheckedTrackColor = FetchbirdTokens.SurfaceContainerHigh
-                )
-            )
+            Column {
+                Text(text = title, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                Text(text = subtitle, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+            }
         }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = FetchbirdTokens.OnPrimary,
+                checkedTrackColor = FetchbirdTokens.Primary,
+                uncheckedThumbColor = FetchbirdTokens.OnSurfaceVariant,
+                uncheckedTrackColor = FetchbirdTokens.SurfaceContainerHigh
+            )
+        )
     }
 }

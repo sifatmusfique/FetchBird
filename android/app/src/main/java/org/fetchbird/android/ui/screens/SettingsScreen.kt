@@ -1,9 +1,10 @@
 package org.fetchbird.android.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,7 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +75,12 @@ private data class SpeedLimitOption(
     val bytesPerSec: Long,
     val label: String,
     val description: String
+)
+
+private val appearanceOptions = listOf(
+    ThemeMode.SYSTEM to "System default",
+    ThemeMode.LIGHT to "Light",
+    ThemeMode.DARK to "Dark"
 )
 
 private val speedLimitOptions = listOf(
@@ -138,11 +144,7 @@ fun SettingsScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)) {
-                    listOf(
-                        ThemeMode.SYSTEM to "System default",
-                        ThemeMode.LIGHT to "Light",
-                        ThemeMode.DARK to "Dark"
-                    ).forEach { (mode, label) ->
+                    appearanceOptions.forEach { (mode, label) ->
                         val selected = settingsState.themeMode == mode
                         Row(
                             modifier = Modifier
@@ -315,10 +317,11 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
                     ) {
-                        Surface(
-                            color = FetchbirdTokens.SurfaceContainer,
-                            shape = FetchBirdShapes.Chip,
-                            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant)
+                        Box(
+                            modifier = Modifier
+                                .clip(FetchBirdShapes.Chip)
+                                .background(FetchbirdTokens.SurfaceContainer)
+                                .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
                         ) {
                             IconButton(
                                 onClick = {
@@ -344,10 +347,11 @@ fun SettingsScreen(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
 
-                        Surface(
-                            color = FetchbirdTokens.SurfaceContainer,
-                            shape = FetchBirdShapes.Chip,
-                            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant)
+                        Box(
+                            modifier = Modifier
+                                .clip(FetchBirdShapes.Chip)
+                                .background(FetchbirdTokens.SurfaceContainer)
+                                .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
                         ) {
                             IconButton(
                                 onClick = {

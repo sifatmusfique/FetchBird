@@ -38,4 +38,13 @@ class FormatUtilsTest {
         assertEquals("12:00 PM", FormatUtils.formatHour(12))
         assertEquals("06:00 PM", FormatUtils.formatHour(18))
     }
+
+    @Test
+    fun formatEtaRejectsZeroOrNullAndFormatsDurations() {
+        assertEquals("--", FormatUtils.formatEta(null))
+        assertEquals("--", FormatUtils.formatEta(0L))
+        assertEquals("1s", FormatUtils.formatEta(1L))
+        assertEquals("1m 15s", FormatUtils.formatEta(75L))
+        assertEquals("1h 1m", FormatUtils.formatEta(3665L))
+    }
 }

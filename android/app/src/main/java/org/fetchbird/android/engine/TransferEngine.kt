@@ -542,6 +542,50 @@ class TransferEngine(
         }
     }
 
+    fun redownload(downloadId: String) {
+        cancelFlags[downloadId]?.set(true)
+        abortActiveConnections(downloadId)
+        socialExtractor.cancelProcess(downloadId)
+        activeJobs[downloadId]?.cancel()
+        activeJobs.remove(downloadId)
+        scope.launch {
+            val entity = downloadDao.getById(downloadId) ?: return@launch
+            File(stagingDir, entity.stagingKey).delete()
+            File(stagingDir, "yt_$downloadId").deleteRecursively()
+            segmentDao.deleteForDownload(downloadId)
+            probeCache.remove(entity.sourceUrl)
+            socialExtractor.invalidateCache(entity.sourceUrl)
+            val isSocial = SocialUrlClassifier.isSocialTask(entity.sourceUrl, entity.contentType, entity.credentialRef)
+            downloadDao.insertOrUpdate(
+                entity.copy(
+                    downloadedBytes = 0L,
+                    expectedBytes = if (isSocial) entity.expectedBytes else null,
+                    state = DownloadStatus.PROBING.name,
+                    etag = null,
+                    lastModified = null,
+                    finalFileUri = null,
+                    checksumComputed = null,
+                    errorCode = null,
+                    errorMessage = null,
+                    retryCount = 0,
+                    completedAt = null,
+                    workerCount = settings.state.value.defaultThreadsPerTask.coerceIn(1, 16),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            clearLiveTelemetry(downloadId)
+            logEvent(
+                downloadId = downloadId,
+                taskLabel = entity.displayName,
+                level = EventLevel.INFO,
+                domain = "Download engine",
+                eventType = "TASK_REDOWNLOAD",
+                message = "Redownloading '${entity.displayName}' from scratch."
+            )
+            startDownload(downloadId)
+        }
+    }
+
     fun resumeOrStartFromJob(downloadId: String, onComplete: () -> Unit) {
         scope.launch {
             try {
@@ -990,8 +1034,7 @@ class TransferEngine(
                 if (sampleCount >= 2 && smoothedSpeed > peak) peak = smoothedSpeed
                 if (history.size >= 60) history.removeFirst()
                 history.addLast(smoothedSpeed)
-                val remaining = (totalBytes - current).coerceAtLeast(0L)
-                val eta = if (smoothedSpeed > 0) remaining / smoothedSpeed else null
+                val eta = TransferResumePlanner.computeEtaSeconds(current, totalBytes, history)
                 updateTaskTelemetry(
                     entity.id,
                     LiveTaskTelemetry(
@@ -1299,7 +1342,7 @@ class TransferEngine(
                             if (sampleCount >= 2 && smoothedSpeed > peak) peak = smoothedSpeed
                             if (history.size >= 60) history.removeFirst()
                             history.addLast(smoothedSpeed)
-                            val eta = if (resolvedTotal != null && smoothedSpeed > 0) ((resolvedTotal - cursor).coerceAtLeast(0L) / smoothedSpeed) else null
+                            val eta = TransferResumePlanner.computeEtaSeconds(cursor, resolvedTotal, history)
                             updateTaskTelemetry(
                                 entity.id,
                                 LiveTaskTelemetry(
@@ -1371,6 +1414,7 @@ class TransferEngine(
         val workDir = File(stagingDir, "yt_${updatedEntity.id}")
         val stagingFile = File(stagingDir, updatedEntity.stagingKey)
         var peak = 0L
+        var resolvedTotal = expectedSize
         val history = ArrayDeque<Long>(60)
 
         val produced = try {
@@ -1382,26 +1426,34 @@ class TransferEngine(
                 speedLimitBytesPerSec = settings.state.value.speedLimitBytesPerSec,
                 workerCount = updatedEntity.workerCount.coerceIn(1, 16),
                 isCancelled = { cancelFlag.get() }
-            ) { pct, bytesWritten, speedBps, etaSec ->
+            ) { pct, bytesWritten, totalBytesHint, speedBps, etaSec ->
                 if (cancelFlag.get()) return@downloadMedia
                 if (speedBps > peak) peak = speedBps
                 if (history.size >= 60) history.removeFirst()
                 history.addLast(speedBps)
-                val estTotal = expectedSize ?: if (pct > 1f && bytesWritten > 0L) {
-                    ((bytesWritten.toDouble() / pct) * 100.0).toLong().coerceAtLeast(bytesWritten)
-                } else null
+                if (totalBytesHint != null && totalBytesHint > 0L) {
+                    resolvedTotal = totalBytesHint.coerceAtLeast(bytesWritten)
+                } else if (resolvedTotal == null && pct > 1f && bytesWritten > 0L) {
+                    resolvedTotal = ((bytesWritten.toDouble() / pct) * 100.0).toLong().coerceAtLeast(bytesWritten)
+                }
+                val eta = TransferResumePlanner.computeEtaSeconds(
+                    downloadedBytes = bytesWritten,
+                    totalBytes = resolvedTotal,
+                    recentSpeedsBps = history,
+                    fallbackEtaSec = etaSec
+                )
 
                 updateTaskTelemetry(
                     updatedEntity.id,
                     LiveTaskTelemetry(
                         speedBytesPerSec = speedBps,
                         peakSpeedBytesPerSec = peak,
-                        etaSeconds = etaSec,
+                        etaSeconds = eta,
                         speedHistory = history.toList(),
                         workerSpeeds = mapOf(0 to speedBps)
                     )
                 )
-                downloadDao.updateProgress(updatedEntity.id, bytesWritten, estTotal)
+                downloadDao.updateProgress(updatedEntity.id, bytesWritten, resolvedTotal)
             }
         } catch (t: Throwable) {
             if (cancelFlag.get()) {
@@ -2068,6 +2120,24 @@ internal object TransferResumePlanner {
             stolenStartByte = stolenStart,
             stolenEndByte = donorEndByte
         )
+    }
+
+    fun computeEtaSeconds(
+        downloadedBytes: Long,
+        totalBytes: Long?,
+        recentSpeedsBps: Collection<Long>,
+        fallbackEtaSec: Long? = null
+    ): Long? {
+        val positives = recentSpeedsBps.filter { it > 0L }.takeLast(8)
+        val avgSpeed = if (positives.isNotEmpty()) positives.sum() / positives.size else 0L
+        if (totalBytes != null && totalBytes > 0L) {
+            val remaining = totalBytes - downloadedBytes
+            if (remaining <= 0L) return null
+            if (avgSpeed < 1024L) return null
+            val eta = (remaining + avgSpeed - 1L) / avgSpeed
+            return eta.takeIf { it in 1L..(99L * 3600L) }
+        }
+        return fallbackEtaSec?.takeIf { it in 1L..(99L * 3600L) }
     }
 
     fun hasValidatorMismatch(

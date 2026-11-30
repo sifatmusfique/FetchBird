@@ -1,6 +1,8 @@
 package org.fetchbird.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -50,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.fetchbird.android.ui.theme.FetchBirdDimensions
 import org.fetchbird.android.ui.theme.FetchBirdIconSizes
+import org.fetchbird.android.ui.theme.FetchBirdMotion
 import org.fetchbird.android.ui.theme.FetchBirdShapes
 import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
@@ -81,39 +85,24 @@ fun FetchBirdCard(
     contentPadding: PaddingValues = PaddingValues(FetchBirdSpacing.Lg),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val baseMod = modifier.fillMaxWidth()
+    val baseMod = modifier
+        .fillMaxWidth()
+        .clip(FetchBirdShapes.Card)
+        .background(containerColor)
+        .border(1.dp, borderColor, FetchBirdShapes.Card)
     val clickMod = when {
-        onLongClick != null -> {
-            baseMod
-                .clip(FetchBirdShapes.Card)
-                .combinedClickable(
-                    role = Role.Button,
-                    onClick = { onClick?.invoke() },
-                    onLongClick = onLongClick
-                )
-        }
-        onClick != null -> {
-            baseMod
-                .clip(FetchBirdShapes.Card)
-                .clickable(role = Role.Button, onClick = onClick)
-        }
+        onLongClick != null -> baseMod.combinedClickable(
+            role = Role.Button,
+            onClick = { onClick?.invoke() },
+            onLongClick = onLongClick
+        )
+        onClick != null -> baseMod.clickable(role = Role.Button, onClick = onClick)
         else -> baseMod
     }
-    Surface(
-        modifier = clickMod,
-        color = containerColor,
-        shape = FetchBirdShapes.Card,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(contentPadding),
-            content = content
-        )
-    }
+    Column(
+        modifier = clickMod.padding(contentPadding),
+        content = content
+    )
 }
 
 @Composable
@@ -173,14 +162,14 @@ fun SettingsGroup(
                     .semantics { heading() }
             )
         }
-        Surface(
-            color = FetchbirdTokens.Surface,
-            shape = FetchBirdShapes.Card,
-            border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(FetchBirdShapes.Card)
+                .background(FetchbirdTokens.Surface)
+                .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Card),
+            content = content
+        )
     }
 }
 
@@ -356,65 +345,61 @@ fun SearchField(
     modifier: Modifier = Modifier,
     trailingAction: @Composable (() -> Unit)? = null
 ) {
-    Surface(
-        color = FetchbirdTokens.SurfaceContainer,
-        shape = FetchBirdShapes.Input,
-        border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f)),
-        modifier = modifier.fillMaxWidth()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = FetchBirdDimensions.MinTouchTarget)
+            .clip(FetchBirdShapes.Input)
+            .background(FetchbirdTokens.SurfaceContainer)
+            .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f), FetchBirdShapes.Input)
+            .padding(start = FetchBirdSpacing.Md, end = FetchBirdSpacing.Xs),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = FetchbirdTokens.OnSurfaceVariant,
+            modifier = Modifier.size(FetchBirdIconSizes.Md)
+        )
+        Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = FetchBirdDimensions.MinTouchTarget)
-                .padding(start = FetchBirdSpacing.Md, end = FetchBirdSpacing.Xs),
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
+                .padding(vertical = FetchBirdSpacing.Md)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Search,
-                contentDescription = null,
-                tint = FetchbirdTokens.OnSurfaceVariant,
-                modifier = Modifier.size(FetchBirdIconSizes.Md)
-            )
-            Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = FetchBirdSpacing.Md)
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = FetchbirdType.Body,
-                        color = FetchbirdTokens.OnSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = FetchbirdType.Body.copy(color = FetchbirdTokens.OnSurface),
-                    cursorBrush = SolidColor(FetchbirdTokens.Primary),
-                    modifier = Modifier.fillMaxWidth()
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = FetchbirdType.Body,
+                    color = FetchbirdTokens.OnSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = { onQueryChange("") },
-                    modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Clear search",
-                        tint = FetchbirdTokens.OnSurfaceVariant,
-                        modifier = Modifier.size(FetchBirdIconSizes.Sm)
-                    )
-                }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = FetchbirdType.Body.copy(color = FetchbirdTokens.OnSurface),
+                cursorBrush = SolidColor(FetchbirdTokens.Primary),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            IconButton(
+                onClick = { onQueryChange("") },
+                modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Clear search",
+                    tint = FetchbirdTokens.OnSurfaceVariant,
+                    modifier = Modifier.size(FetchBirdIconSizes.Sm)
+                )
             }
-            if (trailingAction != null) {
-                trailingAction()
-            }
+        }
+        if (trailingAction != null) {
+            trailingAction()
         }
     }
 }
@@ -443,9 +428,22 @@ fun <T> FilterChipGroup(
     ) {
         items.forEach { chip ->
             val isSelected = chip.value == selected
-            val containerColor = if (isSelected) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.Surface
-            val labelColor = if (isSelected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurfaceVariant
-            val borderColor = if (isSelected) FetchbirdTokens.Primary.copy(alpha = 0.45f) else FetchbirdTokens.OutlineVariant
+            val chipAnimSpec = tween<Color>(durationMillis = FetchBirdMotion.FastMs, easing = FetchBirdMotion.StandardEasing)
+            val containerColor by animateColorAsState(
+                targetValue = if (isSelected) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.Surface,
+                animationSpec = chipAnimSpec,
+                label = "chip_bg"
+            )
+            val labelColor by animateColorAsState(
+                targetValue = if (isSelected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurfaceVariant,
+                animationSpec = chipAnimSpec,
+                label = "chip_fg"
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (isSelected) FetchbirdTokens.Primary.copy(alpha = 0.45f) else FetchbirdTokens.OutlineVariant,
+                animationSpec = chipAnimSpec,
+                label = "chip_border"
+            )
             val countContainer = when {
                 isSelected -> FetchbirdTokens.Surface.copy(alpha = 0.72f)
                 chip.isAlert && (chip.count ?: 0) > 0 -> FetchbirdTokens.ErrorContainer
@@ -456,42 +454,38 @@ fun <T> FilterChipGroup(
                 chip.isAlert && (chip.count ?: 0) > 0 -> FetchbirdTokens.OnErrorContainer
                 else -> FetchbirdTokens.OnSurfaceVariant
             }
-            Surface(
-                color = containerColor,
-                shape = FetchBirdShapes.Chip,
-                border = BorderStroke(1.dp, borderColor),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .heightIn(min = 40.dp)
                     .clip(FetchBirdShapes.Chip)
+                    .background(containerColor)
+                    .border(1.dp, borderColor, FetchBirdShapes.Chip)
                     .clickable(role = Role.Tab) { onSelect(chip.value) }
+                    .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm)
-                ) {
-                    Text(
-                        text = chip.label,
-                        style = FetchbirdType.NavLabel,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = labelColor,
-                        maxLines = 1
-                    )
-                    if (chip.count != null) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(FetchBirdShapes.Badge)
-                                .background(countContainer)
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = "${chip.count}",
-                                style = FetchbirdType.Supporting,
-                                fontWeight = FontWeight.SemiBold,
-                                color = countColor,
-                                maxLines = 1
-                            )
-                        }
+                Text(
+                    text = chip.label,
+                    style = FetchbirdType.NavLabel,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = labelColor,
+                    maxLines = 1
+                )
+                if (chip.count != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(FetchBirdShapes.Badge)
+                            .background(countContainer)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "${chip.count}",
+                            style = FetchbirdType.Supporting,
+                            fontWeight = FontWeight.SemiBold,
+                            color = countColor,
+                            maxLines = 1
+                        )
                     }
                 }
             }

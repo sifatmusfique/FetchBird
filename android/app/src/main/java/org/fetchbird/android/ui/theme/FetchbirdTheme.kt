@@ -1,5 +1,6 @@
 package org.fetchbird.android.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -198,6 +199,13 @@ object FetchBirdMotion {
     const val FastMs = 150
     const val NormalMs = 200
     const val SlowMs = 250
+    const val NavEnterMs = 260
+    const val NavExitMs = 200
+    const val TabSwitchMs = 220
+
+    val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+    val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 }
 
 /**

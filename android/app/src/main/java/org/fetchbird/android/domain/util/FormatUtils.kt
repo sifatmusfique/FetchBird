@@ -35,7 +35,7 @@ object FormatUtils {
     }
 
     fun formatEta(seconds: Long?): String {
-        if (seconds == null || seconds < 0L) return "--"
+        if (seconds == null || seconds <= 0L) return "--"
         if (seconds < 60L) return "${seconds}s"
         val mins = seconds / 60L
         val secs = seconds % 60L

@@ -2,10 +2,16 @@ package org.fetchbird.android.engine
 
 import android.content.Context
 import android.os.SystemClock
+import android.system.Os
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,6 +29,8 @@ import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class SocialRawFormat(
     val height: Int,
@@ -261,7 +269,9 @@ object SocialUrlClassifier {
             msg.contains("sign in") ||
             msg.contains("player response") ||
             msg.contains("requested format") ||
-            msg.contains("failed to fetch video information")
+            msg.contains("failed to fetch video information") ||
+            msg.contains("aria2c") ||
+            msg.contains("external downloader")
     }
 
     private val ytDlpSpeedRegex = Regex(
@@ -269,10 +279,23 @@ object SocialUrlClassifier {
         RegexOption.IGNORE_CASE
     )
 
+    private val aria2cSpeedRegex = Regex(
+        """DL:\s*([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|KB|MB|GB)(?:/s)?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun isTransferProgressLine(line: String): Boolean {
+        val trimmed = line.trimStart()
+        return trimmed.startsWith("[download]") || trimmed.startsWith("[#")
+    }
+
     internal fun parseYtDlpSpeedBytesPerSec(line: String): Long? {
         val trimmed = line.trimStart()
-        if (!trimmed.startsWith("[download]")) return null
-        val match = ytDlpSpeedRegex.find(trimmed) ?: return null
+        val match = when {
+            trimmed.startsWith("[download]") -> ytDlpSpeedRegex.find(trimmed)
+            trimmed.startsWith("[#") -> aria2cSpeedRegex.find(trimmed)
+            else -> null
+        } ?: return null
         val value = match.groupValues[1].toDoubleOrNull() ?: return null
         if (value <= 0.0) return null
         val multiplier = when (match.groupValues[2].lowercase(Locale.ROOT)) {
@@ -381,6 +404,9 @@ class SocialMediaExtractor(private val context: Context) {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var aria2cReady = false
+
     suspend fun ensureInitialized() {
         if (initialized) return
         initMutex.withLock {
@@ -388,6 +414,10 @@ class SocialMediaExtractor(private val context: Context) {
             withContext(Dispatchers.IO) {
                 YoutubeDL.getInstance().init(context.applicationContext)
                 FFmpeg.getInstance().init(context.applicationContext)
+                aria2cReady = runCatching {
+                    Aria2c.getInstance().init(context.applicationContext)
+                    true
+                }.getOrDefault(false)
                 initialized = true
             }
         }
@@ -588,6 +618,7 @@ class SocialMediaExtractor(private val context: Context) {
         formatOption: SocialMediaFormatOption,
         workDir: File,
         speedLimitBytesPerSec: Long,
+        workerCount: Int = 16,
         isCancelled: () -> Boolean = { false },
         onProgress: suspend (progressPct: Float, downloadedBytes: Long, speedBps: Long, etaSeconds: Long?) -> Unit
     ): File = withContext(Dispatchers.IO) {
@@ -595,11 +626,25 @@ class SocialMediaExtractor(private val context: Context) {
         workDir.mkdirs()
 
         val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
+        val multiConnEnabled = aria2cReady && workerCount > 1
+
+        fun clearTransientFiles(includeParts: Boolean) {
+            workDir.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                val isAriaMeta = file.name.endsWith(".aria2", true)
+                val isPartOrYtdl = file.name.contains(".part", true) || file.name.endsWith(".ytdl", true)
+                if (isAriaMeta || (includeParts && isPartOrYtdl)) {
+                    file.delete()
+                }
+            }
+        }
+
         suspend fun runAttempt(
             infoJsonFile: File? = null,
             extraArgs: Map<String, String> = emptyMap(),
             forceIpv4: Boolean = false,
-            includeRemoteComponents: Boolean = false
+            includeRemoteComponents: Boolean = false,
+            useAria2c: Boolean = multiConnEnabled
         ) {
             val request = if (infoJsonFile != null) {
                 YoutubeDLRequest(emptyList()).apply {
@@ -616,7 +661,11 @@ class SocialMediaExtractor(private val context: Context) {
                 addOption("--newline")
                 addOption("--no-mtime")
                 addOption("--retries", "3")
-                addOption("--concurrent-fragments", "4")
+                addOption("--concurrent-fragments", "12")
+                addOption("--http-chunk-size", "10M")
+                if (useAria2c) {
+                    addOption("--downloader", "libaria2c.so")
+                }
                 addOption("-f", formatOption.selector)
                 if (formatOption.isAudioOnly && !formatOption.audioFormatArg.isNullOrBlank()) {
                     addOption("--extract-audio")
@@ -637,37 +686,69 @@ class SocialMediaExtractor(private val context: Context) {
                 addOption("-o", "${workDir.absolutePath}/payload.%(ext)s")
             }
 
-            var lastUpdateAt = SystemClock.elapsedRealtime()
-            var lastPartBytes = getActivePartBytes(workDir)
-            var smoothedSpeed = 0L
+            val startNow = SystemClock.elapsedRealtime()
+            val lastCallbackAt = AtomicLong(startNow)
+            val lastTickAt = AtomicLong(startNow)
+            val lastTickPartBytes = AtomicLong(getActivePartBytes(workDir))
+            val smoothedSpeedRef = AtomicLong(0L)
+            val lastPctRef = AtomicReference(0f)
+            val lastEtaRef = AtomicReference<Long?>(null)
 
             activeWithTracking {
-                YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
-                    val rawLine = line.orEmpty().trim()
-                    if (!rawLine.startsWith("[download]")) {
-                        return@execute
+                coroutineScope {
+                    val progressTicker = launch(Dispatchers.IO) {
+                        while (isActive && !isCancelled()) {
+                            delay(500L)
+                            if (isCancelled()) break
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastCallbackAt.get() < 750L) continue
+                            val activePartBytes = getActivePartBytes(workDir)
+                            if (activePartBytes <= 0L) continue
+                            val dt = (now - lastTickAt.get()).coerceAtLeast(1L)
+                            val delta = (activePartBytes - lastTickPartBytes.get()).coerceAtLeast(0L)
+                            lastTickAt.set(now)
+                            lastTickPartBytes.set(activePartBytes)
+                            val rawSample = (delta * 1000L) / dt
+                            val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
+                            smoothedSpeedRef.set(smoothed)
+                            onProgress(lastPctRef.get(), getWorkDirBytes(workDir), smoothed, lastEtaRef.get())
+                        }
                     }
-                    val parsedLineSpeed = SocialUrlClassifier.parseYtDlpSpeedBytesPerSec(rawLine)
-                    val now = SystemClock.elapsedRealtime()
-                    val dt = now - lastUpdateAt
-                    if (dt >= 500L) {
-                        val totalBytesOnDisk = getWorkDirBytes(workDir)
-                        val activePartBytes = getActivePartBytes(workDir)
-                        val rawSample = parsedLineSpeed ?: run {
-                            val delta = (activePartBytes - lastPartBytes).coerceAtLeast(0L)
-                            (delta * 1000L) / dt.coerceAtLeast(1L)
+                    try {
+                        YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
+                            val rawLine = line.orEmpty().trim()
+                            if (!SocialUrlClassifier.isTransferProgressLine(rawLine)) {
+                                return@execute
+                            }
+                            val parsedLineSpeed = SocialUrlClassifier.parseYtDlpSpeedBytesPerSec(rawLine)
+                            if (parsedLineSpeed == null && rawLine.startsWith("[download]") && !rawLine.contains("%")) {
+                                return@execute
+                            }
+                            val now = SystemClock.elapsedRealtime()
+                            val clampedPct = progress.coerceIn(0f, 100f)
+                            val cleanEta = etaInSeconds.takeIf { it >= 0L }
+                            lastPctRef.set(clampedPct)
+                            lastEtaRef.set(cleanEta)
+                            val dt = now - lastTickAt.get()
+                            if (dt >= 500L) {
+                                val totalBytesOnDisk = getWorkDirBytes(workDir)
+                                val activePartBytes = getActivePartBytes(workDir)
+                                val rawSample = parsedLineSpeed ?: run {
+                                    val delta = (activePartBytes - lastTickPartBytes.get()).coerceAtLeast(0L)
+                                    (delta * 1000L) / dt.coerceAtLeast(1L)
+                                }
+                                val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
+                                smoothedSpeedRef.set(smoothed)
+                                lastCallbackAt.set(now)
+                                lastTickAt.set(now)
+                                lastTickPartBytes.set(activePartBytes)
+                                runBlocking {
+                                    onProgress(clampedPct, totalBytesOnDisk, smoothed, cleanEta)
+                                }
+                            }
                         }
-                        smoothedSpeed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeed, rawSample)
-                        lastUpdateAt = now
-                        lastPartBytes = activePartBytes
-                        runBlocking {
-                            onProgress(
-                                progress.coerceIn(0f, 100f),
-                                totalBytesOnDisk,
-                                smoothedSpeed,
-                                etaInSeconds.takeIf { it >= 0L }
-                            )
-                        }
+                    } finally {
+                        progressTicker.cancel()
                     }
                 }
             }
@@ -687,7 +768,11 @@ class SocialMediaExtractor(private val context: Context) {
                         throw cacheErr
                     }
                     runCatching { cachedInfoFile.delete() }
-                    runAttempt(includeRemoteComponents = false)
+                    val isAriaErr = cacheErr.message?.lowercase(Locale.ROOT)?.let {
+                        it.contains("aria2c") || it.contains("external downloader")
+                    } == true
+                    if (isAriaErr) clearTransientFiles(includeParts = false)
+                    runAttempt(includeRemoteComponents = false, useAria2c = multiConnEnabled && !isAriaErr)
                 }
             } else {
                 runAttempt(includeRemoteComponents = false)
@@ -701,7 +786,12 @@ class SocialMediaExtractor(private val context: Context) {
             ) {
                 throw primaryErr
             }
-            if (activeExecutions.get() == 0) {
+            val isAriaErr = primaryErr.message?.lowercase(Locale.ROOT)?.let {
+                it.contains("aria2c") || it.contains("external downloader")
+            } == true
+            if (isAriaErr) {
+                clearTransientFiles(includeParts = false)
+            } else if (activeExecutions.get() == 0) {
                 runCatching { updateExtractors() }
             }
             if (isCancelled()) throw CancellationException("Download paused or canceled")
@@ -711,7 +801,12 @@ class SocialMediaExtractor(private val context: Context) {
                 } else {
                     mapOf("--user-agent" to MOBILE_CHROME_UA)
                 }
-                runAttempt(extraArgs = args, forceIpv4 = true, includeRemoteComponents = true)
+                runAttempt(
+                    extraArgs = args,
+                    forceIpv4 = !isAriaErr,
+                    includeRemoteComponents = true,
+                    useAria2c = multiConnEnabled && !isAriaErr
+                )
             } catch (fallbackErr: Throwable) {
                 if (isCancelled() ||
                     fallbackErr is YoutubeDL.CanceledException ||
@@ -721,23 +816,31 @@ class SocialMediaExtractor(private val context: Context) {
                 ) {
                     throw fallbackErr
                 }
-                // Stale expired fragment/URL inside .part can trigger HTTP 403/416 on resume; retry cleanly.
-                workDir.listFiles()?.forEach { file ->
-                    if (file.isFile && (file.name.endsWith(".part", true) || file.name.endsWith(".ytdl", true))) {
-                        file.delete()
-                    }
-                }
+                // Stale expired fragment/URL or aria2c control state can trigger HTTP 403/416 on resume; retry via native yt-dlp cleanly.
+                clearTransientFiles(includeParts = true)
                 val args = if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
                     mapOf("--extractor-args" to "youtube:player_client=tv,mweb,android_sdkless,web")
                 } else {
                     mapOf("--user-agent" to DESKTOP_CHROME_UA)
                 }
-                runAttempt(extraArgs = args, forceIpv4 = true, includeRemoteComponents = false)
+                runAttempt(
+                    extraArgs = args,
+                    forceIpv4 = true,
+                    includeRemoteComponents = false,
+                    useAria2c = false
+                )
             }
         }
 
         val produced = workDir.listFiles()
-            ?.filter { it.isFile && !it.name.endsWith(".part", true) && !it.name.endsWith(".ytdl", true) && !it.name.endsWith(".temp", true) && it.length() > 0L }
+            ?.filter {
+                it.isFile &&
+                    !it.name.endsWith(".part", true) &&
+                    !it.name.endsWith(".ytdl", true) &&
+                    !it.name.endsWith(".temp", true) &&
+                    !it.name.endsWith(".aria2", true) &&
+                    it.length() > 0L
+            }
             ?.maxByOrNull { it.length() }
             ?: throw IllegalStateException("Social extractor finished without producing a playable media file.")
 
@@ -857,11 +960,19 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
+    private fun actualDiskBytes(file: File): Long {
+        return runCatching {
+            val st = Os.stat(file.absolutePath)
+            val allocated = st.st_blocks * 512L
+            if (allocated > 0L) minOf(file.length(), allocated) else file.length()
+        }.getOrElse { file.length() }
+    }
+
     fun getWorkDirBytes(dir: File): Long {
         val files = dir.listFiles() ?: return 0L
         var total = 0L
         for (f in files) {
-            if (f.isFile) total += f.length()
+            if (f.isFile) total += actualDiskBytes(f)
         }
         return total
     }
@@ -870,14 +981,18 @@ class SocialMediaExtractor(private val context: Context) {
         val files = dir.listFiles() ?: return 0L
         var total = 0L
         for (f in files) {
-            if (f.isFile && (f.name.endsWith(".part", true) || f.name.endsWith(".temp", true))) {
-                total += f.length()
+            if (f.isFile &&
+                !f.name.endsWith(".aria2", true) &&
+                !f.name.endsWith(".ytdl", true) &&
+                f.name.contains(".part", true)
+            ) {
+                total += actualDiskBytes(f)
             }
         }
         return total
     }
 
-    private suspend fun <T> activeWithTracking(block: () -> T): T {
+    private suspend fun <T> activeWithTracking(block: suspend () -> T): T {
         updateMutex.withLock {
             activeExecutions.incrementAndGet()
         }

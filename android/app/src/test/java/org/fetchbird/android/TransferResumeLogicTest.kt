@@ -95,4 +95,35 @@ class TransferResumeLogicTest {
             )
         )
     }
+
+    @Test
+    fun `computeInitialWorkerCount scales connections by total size`() {
+        assertEquals(16, TransferResumePlanner.computeInitialWorkerCount(16, 50L * 1024 * 1024))
+        assertEquals(4, TransferResumePlanner.computeInitialWorkerCount(16, 2L * 1024 * 1024))
+        assertEquals(1, TransferResumePlanner.computeInitialWorkerCount(16, 300L * 1024))
+        assertEquals(8, TransferResumePlanner.computeInitialWorkerCount(8, 50L * 1024 * 1024))
+    }
+
+    @Test
+    fun `computeStealSplit divides remaining range evenly on 4KB boundaries and preserves total span`() {
+        val total = 24L * 1024 * 1024
+        val split = TransferResumePlanner.computeStealSplit(
+            donorCursor = 2L * 1024 * 1024,
+            donorEndByte = total - 1L
+        )!!
+        assertEquals(0L, split.stolenStartByte % 4096L)
+        assertEquals(split.stolenStartByte - 1L, split.donorNewEndByte)
+        assertEquals(total - 1L, split.stolenEndByte)
+
+        val donor = SegmentEntity("d_seg_0", "d", 0, 0L, split.donorNewEndByte, 2L * 1024 * 1024, "DOWNLOADING")
+        val stolen = SegmentEntity("d_seg_1", "d", 1, split.stolenStartByte, split.stolenEndByte, split.stolenStartByte, "QUEUED")
+        assertTrue(TransferResumePlanner.canReuseParallelSegments(listOf(donor, stolen), stagingExists = true, expectedTotalBytes = total))
+
+        // Rejects splitting segments with < 2 MiB remaining
+        val tooSmall = TransferResumePlanner.computeStealSplit(
+            donorCursor = total - (1500L * 1024L),
+            donorEndByte = total - 1L
+        )
+        assertEquals(null, tooSmall)
+    }
 }

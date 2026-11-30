@@ -19,7 +19,7 @@ sealed interface SafCommitResult {
 }
 
 object SafCommitAdapter {
-    private const val BUFFER_SIZE = 64 * 1024
+    private const val BUFFER_SIZE = 512 * 1024
 
     fun commitStagedFile(
         context: Context,

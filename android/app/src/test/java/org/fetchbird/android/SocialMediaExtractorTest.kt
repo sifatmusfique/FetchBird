@@ -66,6 +66,7 @@ class SocialMediaExtractorTest {
         assertTrue(SocialUrlClassifier.isRetryableExtractorError("Read timed out"))
         assertTrue(SocialUrlClassifier.isRetryableExtractorError("empty media response"))
         assertTrue(SocialUrlClassifier.isRetryableExtractorError("Sign in to confirm you're not a bot"))
+        assertTrue(SocialUrlClassifier.isRetryableExtractorError("aria2c exited with code 22"))
         assertFalse(SocialUrlClassifier.isRetryableExtractorError("Video unavailable"))
     }
 
@@ -130,5 +131,27 @@ class SocialMediaExtractorTest {
         val afterOneBurst = SocialUrlClassifier.smoothSpeedBps(current, 65_000_000L)
         assertTrue("Expected smoothed burst far below 65MB/s, got $afterOneBurst", afterOneBurst < 26_000_000L)
         assertEquals(0L, SocialUrlClassifier.smoothSpeedBps(current, 0L))
+    }
+
+    @Test
+    fun `parses aria2c multi-connection speed lines and guards progress filter`() {
+        assertTrue(SocialUrlClassifier.isTransferProgressLine("[download]  12.3% of 100MiB at 2.50MiB/s ETA 00:35"))
+        assertTrue(SocialUrlClassifier.isTransferProgressLine("[#1a2b3c 12MiB/100MiB(12%) CN:16 DL:14.2MiB ETA:6s]"))
+        assertFalse(SocialUrlClassifier.isTransferProgressLine("[Merger] Merging formats into \"payload.mp4\""))
+        assertFalse(SocialUrlClassifier.isTransferProgressLine("[ffmpeg] Writing file at 90.00MB/s"))
+        assertFalse(SocialUrlClassifier.isTransferProgressLine("[info] 12345: Downloading 1 format(s)"))
+
+        assertEquals(
+            (14.2 * 1024 * 1024).toLong(),
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[#1a2b3c 12MiB/100MiB(12%) CN:16 DL:14.2MiB ETA:6s]")
+        )
+        assertEquals(
+            (850.0 * 1024).toLong(),
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[#a1b2c3 4MiB/20MiB(20%) CN:8 DL:850KiB/s ETA:18s]")
+        )
+        assertEquals(
+            null,
+            SocialUrlClassifier.parseYtDlpSpeedBytesPerSec("[#a1b2c3 0B/20MiB(0%) CN:1 DL:0B]")
+        )
     }
 }

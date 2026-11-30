@@ -85,7 +85,7 @@ fun OnboardingPermissionsScreen(
         mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true)
     }
     var wifiOnly by remember { mutableStateOf(settingsState.wifiOnlyLargeFiles) }
-    var workerCount by remember { mutableIntStateOf(settingsState.defaultThreadsPerTask.coerceIn(1, 8)) }
+    var workerCount by remember { mutableIntStateOf(settingsState.defaultThreadsPerTask.coerceIn(1, 16)) }
 
     val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifyGranted = granted
@@ -268,7 +268,7 @@ fun OnboardingPermissionsScreen(
                             Text("$workerCount", style = FetchbirdType.MonoMetricMd, color = FetchbirdTokens.Primary)
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
-                            listOf(1 to "1", 2 to "2", 4 to "4 (Auto)", 8 to "8 (Fast)").forEach { (cnt, label) ->
+                            listOf(4 to "4", 8 to "8 (Fast)", 12 to "12", 16 to "16 (Max)").forEach { (cnt, label) ->
                                 val active = workerCount == cnt
                                 Surface(
                                     color = if (active) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.SurfaceContainer,

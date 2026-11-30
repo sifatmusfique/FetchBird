@@ -32,9 +32,9 @@ enum class ThemeMode {
 @Immutable
 data class AppSettingsState(
     val onboardingCompleted: Boolean = false,
-    val defaultThreadsPerTask: Int = 8,
+    val defaultThreadsPerTask: Int = 16,
     val maxConcurrentTasks: Int = 2,
-    val globalConnectionCap: Int = 24,
+    val globalConnectionCap: Int = 32,
     val dynamicRangeReallocation: Boolean = true,
     val preallocateDiskSpace: Boolean = true,
     val speedLimitBytesPerSec: Long = 0L, // 0 = Unlimited
@@ -87,7 +87,7 @@ class AppSettings(context: Context) {
         }
         return AppSettingsState(
             onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
-            defaultThreadsPerTask = prefs.getInt("default_threads", 8).coerceIn(1, 16),
+            defaultThreadsPerTask = prefs.getInt("default_threads", 16).coerceIn(1, 16),
             maxConcurrentTasks = prefs.getInt("max_concurrent_tasks", 2).coerceIn(1, 4),
             dynamicRangeReallocation = prefs.getBoolean("dynamic_realloc", true),
             preallocateDiskSpace = prefs.getBoolean("prealloc_disk", true),

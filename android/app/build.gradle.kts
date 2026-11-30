@@ -36,8 +36,8 @@ android {
         applicationId = "org.fetchbird.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -129,6 +129,7 @@ dependencies {
     implementation(libs.androidx.documentfile)
     implementation(libs.youtubedl.library)
     implementation(libs.youtubedl.ffmpeg)
+    implementation(libs.youtubedl.aria2c)
 
     debugImplementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation("junit:junit:4.13.2")

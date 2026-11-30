@@ -1,0 +1,4 @@
+FetchBird v0.1.3:
+- Bundle aria2c (`libaria2c.so`) for 16-connection split downloading across YouTube, Instagram, TikTok, Facebook, and all supported sites, plus 12 concurrent HLS/DASH fragments, 10 MB HTTP chunks, native fallback, and 500 ms sparse-safe live speed telemetry
+- Default direct HTTP/HTTPS downloads to 16 parallel connections (including onboarding `16 (Max)` preset), 32-connection HTTP keep-alive pooling, presigned-URL GET Range probing, dynamic work-stealing segment balancing across up to 48 segments, and per-segment transient retries
+- Upgrade stream, digest, and SAF/MediaStore commit I/O buffers to 256 KB / 512 KB for maximum sustained throughput

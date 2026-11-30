@@ -60,9 +60,11 @@ import org.fetchbird.android.storage.saf.SafCommitResult
 import org.fetchbird.android.storage.saf.SafManager
 import uniffi.fetchbird.checkStorageCapacity
 import uniffi.fetchbird.getEngineVersion
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -72,7 +74,9 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -105,7 +109,26 @@ class TransferEngine(
     private val stagingDir = File(context.filesDir, "staging").apply { mkdirs() }
     private val localDownloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
 
+    init {
+        runCatching {
+            System.setProperty("http.keepAlive", "true")
+            System.setProperty("http.maxConnections", "32")
+        }
+    }
+
     private data class CachedProbe(val meta: ProbeMetadata, val cachedAtMs: Long)
+
+    private class ActiveSegment(
+        val id: String,
+        val segmentIndex: Int,
+        val startByte: Long,
+        initialEndByte: Long,
+        initialCursor: Long
+    ) {
+        val endByte = AtomicLong(initialEndByte)
+        val cursor = AtomicLong(initialCursor)
+        val finished = AtomicBoolean(initialCursor > initialEndByte)
+    }
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
@@ -333,9 +356,9 @@ class TransferEngine(
                 var authHeader = headResp.wwwAuthenticate
                 headResp.disconnect()
 
-                // Range probe fallback (GET bytes=0-0) to verify real 206 support per TRD
+                // Range probe fallback (GET bytes=0-0) to verify real 206 support per TRD (including GET-only presigned URLs)
                 var rangeVerified = false
-                if (status in 200..299 || status == 405 || status == 501) {
+                if (status in 200..299 || status == 400 || status == 403 || status == 405 || status == 501) {
                     val rangeHeaders = buildHeadersForUrl(finalUrl, overrideHeaders).toMutableMap()
                     rangeHeaders["Range"] = "bytes=0-0"
                     rangeHeaders["Accept-Encoding"] = "identity"
@@ -887,7 +910,7 @@ class TransferEngine(
         stagingFile: File,
         cancelFlag: AtomicBoolean
     ) = coroutineScope {
-        val workerCount = entity.workerCount.coerceIn(2, 16)
+        val workerCount = TransferResumePlanner.computeInitialWorkerCount(entity.workerCount, totalBytes)
         var existingSegments = segmentDao.getSegments(entity.id)
         val hasValidSegments = TransferResumePlanner.canReuseParallelSegments(
             segments = existingSegments,
@@ -931,6 +954,20 @@ class TransferEngine(
         }
         val totalWritten = AtomicLong(initialCommitted)
         val workerSpeeds = ConcurrentHashMap<Int, Long>()
+        val activeSegments = CopyOnWriteArrayList(
+            existingSegments.map { seg ->
+                ActiveSegment(
+                    id = seg.id,
+                    segmentIndex = seg.segmentIndex,
+                    startByte = seg.startByte,
+                    initialEndByte = seg.endByte,
+                    initialCursor = seg.committedThrough
+                )
+            }
+        )
+        val stealMutex = Mutex()
+        val maxSegments = 48
+        val nextSegIndex = AtomicInteger((existingSegments.maxOfOrNull { it.segmentIndex } ?: -1) + 1)
         downloadDao.updateProgress(entity.id, initialCommitted, totalBytes)
 
         val monitorJob = launch {
@@ -969,14 +1006,70 @@ class TransferEngine(
             }
         }
 
+        suspend fun claimStolenSegment(): ActiveSegment? {
+            if (!settings.state.value.dynamicRangeReallocation || cancelFlag.get()) return null
+            return stealMutex.withLock {
+                if (activeSegments.size >= maxSegments || cancelFlag.get()) return@withLock null
+                val donor = activeSegments
+                    .filter { !it.finished.get() }
+                    .maxByOrNull { it.endByte.get() - it.cursor.get() + 1L }
+                    ?: return@withLock null
+                val donorCursor = donor.cursor.get()
+                val donorEnd = donor.endByte.get()
+                val split = TransferResumePlanner.computeStealSplit(donorCursor, donorEnd)
+                    ?: return@withLock null
+                if (!donor.endByte.compareAndSet(donorEnd, split.donorNewEndByte)) {
+                    return@withLock null
+                }
+                val newIdx = nextSegIndex.getAndIncrement()
+                val stolen = ActiveSegment(
+                    id = "${entity.id}_seg_$newIdx",
+                    segmentIndex = newIdx,
+                    startByte = split.stolenStartByte,
+                    initialEndByte = split.stolenEndByte,
+                    initialCursor = split.stolenStartByte
+                )
+                activeSegments.add(stolen)
+                segmentDao.insertAll(
+                    listOf(
+                        SegmentEntity(
+                            id = donor.id,
+                            downloadId = entity.id,
+                            segmentIndex = donor.segmentIndex,
+                            startByte = donor.startByte,
+                            endByte = split.donorNewEndByte,
+                            committedThrough = donor.cursor.get(),
+                            state = if (donor.finished.get()) "VERIFIED" else "DOWNLOADING"
+                        ),
+                        SegmentEntity(
+                            id = stolen.id,
+                            downloadId = entity.id,
+                            segmentIndex = stolen.segmentIndex,
+                            startByte = stolen.startByte,
+                            endByte = split.stolenEndByte,
+                            committedThrough = stolen.startByte,
+                            state = "QUEUED"
+                        )
+                    )
+                )
+                stolen
+            }
+        }
+
         try {
-            val tasks = existingSegments.map { seg ->
+            val tasks = activeSegments.toList().map { initialSeg ->
                 async(Dispatchers.IO) {
-                    if (seg.committedThrough > seg.endByte) {
-                        segmentDao.updateProgress(seg.id, seg.committedThrough, "VERIFIED")
-                        return@async
+                    var currentSeg: ActiveSegment? = initialSeg
+                    while (currentSeg != null && !cancelFlag.get()) {
+                        val seg = currentSeg
+                        if (seg.cursor.get() > seg.endByte.get()) {
+                            seg.finished.set(true)
+                            segmentDao.updateProgress(seg.id, seg.cursor.get(), "VERIFIED")
+                        } else {
+                            downloadSegmentRange(entity, finalUrl, stagingFile, seg, totalWritten, workerSpeeds, cancelFlag)
+                        }
+                        currentSeg = claimStolenSegment()
                     }
-                    downloadSegmentRange(entity, finalUrl, stagingFile, seg, totalWritten, workerSpeeds, cancelFlag)
                 }
             }
             tasks.awaitAll()
@@ -992,72 +1085,136 @@ class TransferEngine(
         entity: DownloadEntity,
         finalUrl: String,
         stagingFile: File,
-        seg: SegmentEntity,
+        activeSeg: ActiveSegment,
         totalWritten: AtomicLong,
         workerSpeeds: ConcurrentHashMap<Int, Long>,
         cancelFlag: AtomicBoolean
     ) {
-        var cursor = seg.committedThrough
-        if (cursor > seg.endByte || cancelFlag.get()) return
-        segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
+        var cursor = activeSeg.cursor.get()
+        if (cursor > activeSeg.endByte.get() || cancelFlag.get()) {
+            activeSeg.finished.set(true)
+            return
+        }
+        segmentDao.updateProgress(activeSeg.id, cursor, "DOWNLOADING")
 
-        val headers = buildHeadersForUrl(finalUrl).toMutableMap()
-        headers["Range"] = "bytes=$cursor-${seg.endByte}"
-        headers["Accept-Encoding"] = "identity"
+        val buffer = ByteArray(256 * 1024)
+        var lastPersistBytes = cursor
+        var lastPersistAt = System.currentTimeMillis()
+        var lastSpeedAt = lastPersistAt
+        var bytesWindow = 0L
 
-        val resp = executeWithSafeRedirects(finalUrl, "GET", headers)
-        registerConnection(entity.id, resp)
         try {
-            val isFullSingleSegmentOk = resp.statusCode == 200 && cursor == 0L && seg.segmentIndex == 0
-            if (resp.statusCode != 206 && !isFullSingleSegmentOk) {
-                throw IllegalStateException("Segment #${seg.segmentIndex} expected HTTP 206, got ${resp.statusCode}")
-            }
-            val stream = resp.stream ?: throw IllegalStateException("Empty response stream")
-            RandomAccessFile(stagingFile, "rw").use { raf ->
-                raf.seek(cursor)
-                val buffer = ByteArray(32 * 1024)
-                var lastPersistBytes = cursor
-                var lastPersistAt = System.currentTimeMillis()
-                var lastSpeedAt = lastPersistAt
-                var bytesWindow = 0L
-
-                while (!cancelFlag.get()) {
-                    val toRead = minOf(buffer.size.toLong(), seg.endByte - cursor + 1).toInt()
-                    if (toRead <= 0) break
-                    val read = try {
-                        stream.read(buffer, 0, toRead)
-                    } catch (ioe: Throwable) {
-                        if (cancelFlag.get()) -1 else throw ioe
-                    }
-                    if (read == -1) break
-                    raf.write(buffer, 0, read)
-                    cursor += read
-                    totalWritten.addAndGet(read.toLong())
-                    bytesWindow += read
-
-                    val now = System.currentTimeMillis()
-                    val dt = now - lastSpeedAt
-                    if (dt >= 450L) {
-                        workerSpeeds[seg.segmentIndex] = (bytesWindow * 1000L) / dt
-                        bytesWindow = 0L
-                        lastSpeedAt = now
-                    }
-                    if (cursor - lastPersistBytes >= 512 * 1024L && now - lastPersistAt >= 600L) {
-                        segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
-                        lastPersistBytes = cursor
-                        lastPersistAt = now
-                    }
-                    applyRateLimitIfConfigured(read)
+            var lastError: Throwable? = null
+            for (attempt in 0..3) {
+                if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
+                    lastError = null
+                    break
                 }
-                runCatching { raf.fd.sync() }
+                if (attempt > 0) {
+                    delay(400L * attempt)
+                    if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
+                        lastError = null
+                        break
+                    }
+                }
+                val currentEnd = activeSeg.endByte.get()
+                if (cursor > currentEnd) {
+                    lastError = null
+                    break
+                }
+                val headers = buildHeadersForUrl(finalUrl).toMutableMap()
+                headers["Range"] = "bytes=$cursor-$currentEnd"
+                headers["Accept-Encoding"] = "identity"
+
+                var resp: HttpResp? = null
+                try {
+                    resp = executeWithSafeRedirects(finalUrl, "GET", headers)
+                    registerConnection(entity.id, resp)
+                    val isFullSingleSegmentOk = resp.statusCode == 200 && cursor == 0L && activeSeg.segmentIndex == 0
+                    val isRetryableStatus = resp.statusCode == 429 || resp.statusCode in 500..504
+                    if (resp.statusCode != 206 && !isFullSingleSegmentOk) {
+                        val err = IllegalStateException("Segment #${activeSeg.segmentIndex} expected HTTP 206, got ${resp.statusCode}")
+                        if (isRetryableStatus && attempt < 3 && !cancelFlag.get()) {
+                            lastError = err
+                            continue
+                        }
+                        throw err
+                    }
+                    val rawStream = resp.stream ?: throw IllegalStateException("Empty response stream")
+                    BufferedInputStream(rawStream, 256 * 1024).use { stream ->
+                        RandomAccessFile(stagingFile, "rw").use { raf ->
+                            raf.seek(cursor)
+                            while (!cancelFlag.get()) {
+                                val segEndNow = activeSeg.endByte.get()
+                                val toRead = minOf(buffer.size.toLong(), segEndNow - cursor + 1L).toInt()
+                                if (toRead <= 0) break
+                                val read = try {
+                                    stream.read(buffer, 0, toRead)
+                                } catch (ioe: Throwable) {
+                                    if (cancelFlag.get()) -1 else throw ioe
+                                }
+                                if (read == -1) break
+                                raf.write(buffer, 0, read)
+                                cursor += read
+                                activeSeg.cursor.set(cursor)
+                                totalWritten.addAndGet(read.toLong())
+                                bytesWindow += read
+
+                                val now = System.currentTimeMillis()
+                                val dt = now - lastSpeedAt
+                                if (dt >= 450L) {
+                                    workerSpeeds[activeSeg.segmentIndex] = (bytesWindow * 1000L) / dt
+                                    bytesWindow = 0L
+                                    lastSpeedAt = now
+                                }
+                                if (cursor - lastPersistBytes >= 512 * 1024L && now - lastPersistAt >= 600L) {
+                                    segmentDao.updateProgress(activeSeg.id, cursor, "DOWNLOADING")
+                                    lastPersistBytes = cursor
+                                    lastPersistAt = now
+                                }
+                                applyRateLimitIfConfigured(read)
+                            }
+                            runCatching { raf.fd.sync() }
+                        }
+                    }
+                    lastError = null
+                    break
+                } catch (ioe: IOException) {
+                    if (cancelFlag.get()) {
+                        lastError = null
+                        break
+                    }
+                    lastError = ioe
+                    if (attempt >= 3) throw ioe
+                } finally {
+                    if (resp != null) {
+                        unregisterConnection(entity.id, resp)
+                        resp.disconnect()
+                    }
+                }
+            }
+            if (lastError != null && !cancelFlag.get()) {
+                throw lastError
             }
         } finally {
-            unregisterConnection(entity.id, resp)
-            resp.disconnect()
+            activeSeg.finished.set(true)
             withContext(NonCancellable) {
-                val finalState = if (cursor > seg.endByte) "VERIFIED" else "PAUSED"
-                segmentDao.updateProgress(seg.id, cursor, finalState)
-                workerSpeeds[seg.segmentIndex] = 0L
+                val finalEnd = activeSeg.endByte.get()
+                val finalState = if (cursor > finalEnd) "VERIFIED" else "PAUSED"
+                segmentDao.insertAll(
+                    listOf(
+                        SegmentEntity(
+                            id = activeSeg.id,
+                            downloadId = entity.id,
+                            segmentIndex = activeSeg.segmentIndex,
+                            startByte = activeSeg.startByte,
+                            endByte = finalEnd,
+                            committedThrough = cursor,
+                            state = finalState
+                        )
+                    )
+                )
+                workerSpeeds[activeSeg.segmentIndex] = 0L
             }
         }
     }
@@ -1110,57 +1267,59 @@ class TransferEngine(
             cursor = if (append) existingOffset else 0L
             resolvedTotal = totalBytes ?: resp.contentLength?.let { if (append) it + existingOffset else it }
             downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
-            val stream = resp.stream ?: throw IllegalStateException("Empty stream")
+            val rawStream = resp.stream ?: throw IllegalStateException("Empty stream")
 
-            FileOutputStream(stagingFile, append).use { fos ->
-                val buffer = ByteArray(32 * 1024)
-                var lastUiUpdate = System.currentTimeMillis()
-                var bytesSinceUi = 0L
-                var smoothedSpeed = 0L
-                var peak = 0L
-                var sampleCount = 0
-                val history = ArrayDeque<Long>(60)
+            BufferedInputStream(rawStream, 256 * 1024).use { stream ->
+                FileOutputStream(stagingFile, append).use { fos ->
+                    val buffer = ByteArray(256 * 1024)
+                    var lastUiUpdate = System.currentTimeMillis()
+                    var bytesSinceUi = 0L
+                    var smoothedSpeed = 0L
+                    var peak = 0L
+                    var sampleCount = 0
+                    val history = ArrayDeque<Long>(60)
 
-                while (!cancelFlag.get()) {
-                    val read = try {
-                        stream.read(buffer)
-                    } catch (ioe: Throwable) {
-                        if (cancelFlag.get()) -1 else throw ioe
-                    }
-                    if (read == -1) break
-                    fos.write(buffer, 0, read)
-                    cursor += read
-                    bytesSinceUi += read
+                    while (!cancelFlag.get()) {
+                        val read = try {
+                            stream.read(buffer)
+                        } catch (ioe: Throwable) {
+                            if (cancelFlag.get()) -1 else throw ioe
+                        }
+                        if (read == -1) break
+                        fos.write(buffer, 0, read)
+                        cursor += read
+                        bytesSinceUi += read
 
-                    val now = System.currentTimeMillis()
-                    val dt = now - lastUiUpdate
-                    if (dt >= 500L) {
-                        val rawSpeed = (bytesSinceUi * 1000L) / dt.coerceAtLeast(1L)
-                        smoothedSpeed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeed, rawSpeed)
-                        sampleCount++
-                        if (sampleCount >= 2 && smoothedSpeed > peak) peak = smoothedSpeed
-                        if (history.size >= 60) history.removeFirst()
-                        history.addLast(smoothedSpeed)
-                        val eta = if (resolvedTotal != null && smoothedSpeed > 0) ((resolvedTotal - cursor).coerceAtLeast(0L) / smoothedSpeed) else null
-                        updateTaskTelemetry(
-                            entity.id,
-                            LiveTaskTelemetry(
-                                speedBytesPerSec = smoothedSpeed,
-                                peakSpeedBytesPerSec = peak,
-                                etaSeconds = eta,
-                                speedHistory = history.toList(),
-                                workerSpeeds = mapOf(0 to smoothedSpeed)
+                        val now = System.currentTimeMillis()
+                        val dt = now - lastUiUpdate
+                        if (dt >= 500L) {
+                            val rawSpeed = (bytesSinceUi * 1000L) / dt.coerceAtLeast(1L)
+                            smoothedSpeed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeed, rawSpeed)
+                            sampleCount++
+                            if (sampleCount >= 2 && smoothedSpeed > peak) peak = smoothedSpeed
+                            if (history.size >= 60) history.removeFirst()
+                            history.addLast(smoothedSpeed)
+                            val eta = if (resolvedTotal != null && smoothedSpeed > 0) ((resolvedTotal - cursor).coerceAtLeast(0L) / smoothedSpeed) else null
+                            updateTaskTelemetry(
+                                entity.id,
+                                LiveTaskTelemetry(
+                                    speedBytesPerSec = smoothedSpeed,
+                                    peakSpeedBytesPerSec = peak,
+                                    etaSeconds = eta,
+                                    speedHistory = history.toList(),
+                                    workerSpeeds = mapOf(0 to smoothedSpeed)
+                                )
                             )
-                        )
-                        downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
-                        segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
-                        lastUiUpdate = now
-                        bytesSinceUi = 0L
+                            downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
+                            segmentDao.updateProgress(seg.id, cursor, "DOWNLOADING")
+                            lastUiUpdate = now
+                            bytesSinceUi = 0L
+                        }
+                        applyRateLimitIfConfigured(read)
                     }
-                    applyRateLimitIfConfigured(read)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
-                fos.flush()
-                runCatching { fos.fd.sync() }
             }
         } finally {
             unregisterConnection(entity.id, resp)
@@ -1221,6 +1380,7 @@ class TransferEngine(
                 formatOption = formatOption,
                 workDir = workDir,
                 speedLimitBytesPerSec = settings.state.value.speedLimitBytesPerSec,
+                workerCount = updatedEntity.workerCount.coerceIn(1, 16),
                 isCancelled = { cancelFlag.get() }
             ) { pct, bytesWritten, speedBps, etaSec ->
                 if (cancelFlag.get()) return@downloadMedia
@@ -1706,7 +1866,8 @@ class TransferEngine(
         val uri = runCatching { URI(url) }.getOrNull()
         val host = uri?.host?.lowercase()
         val result = linkedMapOf(
-            "User-Agent" to "Fetchbird/0.1.0-alpha (Android)"
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 FetchBird/0.1.3",
+            "Connection" to "keep-alive"
         )
         if (host != null) {
             for (h in _customHeaders.value) {
@@ -1828,7 +1989,7 @@ class TransferEngine(
             else -> "SHA-256"
         }
         val md = MessageDigest.getInstance(jcaAlgo)
-        val buffer = ByteArray(64 * 1024)
+        val buffer = ByteArray(256 * 1024)
         while (true) {
             val read = input.read(buffer)
             if (read == -1) break
@@ -1866,6 +2027,48 @@ class TransferEngine(
 }
 
 internal object TransferResumePlanner {
+
+    data class SegmentSplitResult(
+        val donorNewEndByte: Long,
+        val stolenStartByte: Long,
+        val stolenEndByte: Long
+    )
+
+    fun computeInitialWorkerCount(
+        requestedWorkers: Int,
+        totalBytes: Long,
+        minSegmentBytes: Long = 512L * 1024L
+    ): Int {
+        val bounded = requestedWorkers.coerceIn(1, 16)
+        if (totalBytes <= 0L || minSegmentBytes <= 0L) return bounded
+        val bySize = (totalBytes / minSegmentBytes).toInt().coerceAtLeast(1)
+        return minOf(bounded, bySize)
+    }
+
+    fun computeStealSplit(
+        donorCursor: Long,
+        donorEndByte: Long,
+        minRemainingBytes: Long = 2L * 1024L * 1024L,
+        alignmentBytes: Long = 4096L
+    ): SegmentSplitResult? {
+        val remaining = donorEndByte - donorCursor + 1L
+        if (remaining < minRemainingBytes) return null
+        val rawMid = donorCursor + (remaining / 2L)
+        val stolenStart = if (alignmentBytes > 1L) {
+            ((rawMid + alignmentBytes - 1L) / alignmentBytes) * alignmentBytes
+        } else {
+            rawMid
+        }
+        val minSlice = minRemainingBytes / 4L
+        if (stolenStart < donorCursor + minSlice || stolenStart > donorEndByte - minSlice) {
+            return null
+        }
+        return SegmentSplitResult(
+            donorNewEndByte = stolenStart - 1L,
+            stolenStartByte = stolenStart,
+            stolenEndByte = donorEndByte
+        )
+    }
 
     fun hasValidatorMismatch(
         oldEtag: String?,

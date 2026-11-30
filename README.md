@@ -26,12 +26,12 @@
 Grab the release-signed APK directly from GitHub Releases or track automatic updates with **Obtainium**:
 
 - **Latest Release:** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
-- **Direct APK (`v0.1.2`):** [`FetchBird-v0.1.2.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.2/FetchBird-v0.1.2.apk)
+- **Direct APK (`v0.1.3`):** [`FetchBird-v0.1.3.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.3/FetchBird-v0.1.3.apk)
 - **Obtainium Auto-Updates:** Add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
-- **Verify Integrity (SHA-256 for `FetchBird-v0.1.2.apk`):**
+- **Verify Integrity (SHA-256 for `FetchBird-v0.1.3.apk`):**
   ```text
-  629848bc28c1a03ae6383dfd589a814115af3eac2800a7826637b72cafed39d9
+  f1ff09c41dc366ce1b16ff88b04bc528aae81031952caf2d9bae26543c59152a
   ```
 
 ---

@@ -2,6 +2,10 @@ package org.fetchbird.android.ui.screens
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderSpecial
@@ -47,8 +52,11 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -81,8 +89,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fetchbird.android.data.preferences.AppSettingsState
+import org.fetchbird.android.domain.model.PlaylistEntry
+import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.engine.SocialUrlClassifier
+import org.fetchbird.android.engine.TorrentUrlClassifier
 import org.fetchbird.android.storage.saf.SafManager
 import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FetchbirdStackTopBar
@@ -105,6 +117,7 @@ fun AddDownloadScreen(
     initialUrl: String?,
     settingsState: AppSettingsState,
     onProbeUrl: suspend (String) -> Result<ProbeMetadata>,
+    onProbePlaylist: suspend (String) -> Result<PlaylistProbeResult> = { Result.failure(UnsupportedOperationException("Playlists unavailable")) },
     onPickSafDirectory: () -> Unit,
     onOpenBatchImport: () -> Unit,
     onOpenBrowserSniffer: () -> Unit,
@@ -116,24 +129,50 @@ fun AddDownloadScreen(
         checksum: String?,
         wifiOnly: Boolean,
         startImmediately: Boolean,
-        probed: ProbeMetadata?
+        probed: ProbeMetadata?,
+        clipStart: String?,
+        clipEnd: String?
     ) -> Unit,
+    onSubmitPlaylist: (
+        playlistTitle: String,
+        entries: List<PlaylistEntry>,
+        formatId: String,
+        saveInSubfolder: Boolean,
+        workerCount: Int,
+        wifiOnly: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var urlText by remember { mutableStateOf(initialUrl ?: "") }
-    var filename by remember { mutableStateOf(initialUrl?.let { FormatUtils.extractFilenameFromUrl(it) } ?: "") }
+    var filename by remember {
+        mutableStateOf(
+            initialUrl?.let {
+                if (TorrentUrlClassifier.isMagnetUri(it)) TorrentUrlClassifier.extractDisplayNameFromMagnet(it)
+                else FormatUtils.extractFilenameFromUrl(it)
+            } ?: ""
+        )
+    }
     var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.toFloat()) }
     var verifyChecksum by remember { mutableStateOf(false) }
     var checksumInput by remember { mutableStateOf("") }
+    var clipStart by remember { mutableStateOf("") }
+    var clipEnd by remember { mutableStateOf("") }
     var wifiOnly by remember { mutableStateOf(settingsState.wifiOnlyLargeFiles) }
     var optionsExpanded by remember { mutableStateOf(false) }
 
     var isProbing by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf<ProbeMetadata?>(null) }
     var probeError by remember { mutableStateOf<String?>(null) }
+
+    var isProbingPlaylist by remember { mutableStateOf(false) }
+    var playlistResult by remember { mutableStateOf<PlaylistProbeResult?>(null) }
+    var playlistError by remember { mutableStateOf<String?>(null) }
+    var selectedPlaylistIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var playlistFormatId by remember { mutableStateOf("best_hd") }
+    var playlistSubfolder by remember { mutableStateOf(true) }
 
     var storageStats by remember { mutableStateOf(0L to 1L) }
     LaunchedEffect(Unit) {
@@ -143,10 +182,37 @@ fun AddDownloadScreen(
     val totalBytes = storageStats.second.coerceAtLeast(1L)
     val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)
 
+    fun loadPlaylist(targetUrl: String) {
+        scope.launch {
+            isProbingPlaylist = true
+            playlistError = null
+            onProbePlaylist(targetUrl).onSuccess { pl ->
+                playlistResult = pl
+                selectedPlaylistIds = pl.entries.mapTo(LinkedHashSet()) { it.id }
+            }.onFailure { err ->
+                playlistError = err.message ?: "Could not load playlist"
+            }
+            isProbingPlaylist = false
+        }
+    }
+
     fun runProbe(target: String) {
-        val cleanUrl = FormatUtils.extractFirstHttpUrl(target) ?: target.trim()
-        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
+        val cleanUrl = FormatUtils.extractFirstDownloadableUrl(target) ?: target.trim()
+        val isSupported = cleanUrl.startsWith("http://", true) ||
+            cleanUrl.startsWith("https://", true) ||
+            TorrentUrlClassifier.isMagnetUri(cleanUrl) ||
+            cleanUrl.startsWith("content://", true) ||
+            cleanUrl.startsWith("file://", true)
+        if (!isSupported) return
         if (cleanUrl != urlText) urlText = cleanUrl
+        playlistResult = null
+        playlistError = null
+
+        if (SocialUrlClassifier.hasExplicitPlaylistPath(cleanUrl)) {
+            loadPlaylist(cleanUrl)
+            return
+        }
+
         scope.launch {
             isProbing = true
             probeError = null
@@ -162,14 +228,30 @@ fun AddDownloadScreen(
         }
     }
 
+    val torrentFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            urlText = uri.toString()
+            probed = null
+            probeError = null
+            runProbe(uri.toString())
+        }
+    }
+
     LaunchedEffect(initialUrl) {
         if (!initialUrl.isNullOrBlank()) {
             runProbe(initialUrl)
         }
     }
 
-    val resolvedUrl = FormatUtils.extractFirstHttpUrl(urlText) ?: urlText.trim()
-    val validUrl = resolvedUrl.startsWith("http://", true) || resolvedUrl.startsWith("https://", true)
+    val resolvedUrl = FormatUtils.extractFirstDownloadableUrl(urlText) ?: urlText.trim()
+    val validUrl = resolvedUrl.startsWith("http://", true) ||
+        resolvedUrl.startsWith("https://", true) ||
+        TorrentUrlClassifier.isMagnetUri(resolvedUrl) ||
+        resolvedUrl.startsWith("content://", true) ||
+        resolvedUrl.startsWith("file://", true)
+    val showLoadPlaylistChip = SocialUrlClassifier.isPlaylistOrChannelUrl(resolvedUrl) && playlistResult == null && !isProbingPlaylist
 
     Scaffold(
         containerColor = FetchbirdTokens.Background,
@@ -227,10 +309,14 @@ fun AddDownloadScreen(
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     val rawClip = cm.primaryClip?.getItemAt(0)?.text?.toString()
-                                    val clip = FormatUtils.extractFirstHttpUrl(rawClip)
+                                    val clip = FormatUtils.extractFirstDownloadableUrl(rawClip)
                                     if (!clip.isNullOrBlank()) {
                                         urlText = clip
-                                        filename = FormatUtils.extractFilenameFromUrl(clip)
+                                        filename = if (TorrentUrlClassifier.isMagnetUri(clip)) {
+                                            TorrentUrlClassifier.extractDisplayNameFromMagnet(clip)
+                                        } else {
+                                            FormatUtils.extractFilenameFromUrl(clip)
+                                        }
                                         runProbe(clip)
                                     }
                                 },
@@ -262,7 +348,7 @@ fun AddDownloadScreen(
                             Box(modifier = Modifier.weight(1f)) {
                                 if (urlText.isEmpty()) {
                                     Text(
-                                        text = "Paste HTTP(S) or video link",
+                                        text = "Paste HTTP(S), video, or magnet link",
                                         style = FetchbirdType.Body,
                                         color = FetchbirdTokens.OnSurfaceVariant,
                                         maxLines = 1,
@@ -273,11 +359,15 @@ fun AddDownloadScreen(
                                     value = urlText,
                                     onValueChange = { raw ->
                                         val cleaned = if (raw.contains("http", ignoreCase = true) && raw.contains('\n')) {
-                                            FormatUtils.extractFirstHttpUrl(raw) ?: raw
+                                            FormatUtils.extractFirstDownloadableUrl(raw) ?: raw
                                         } else raw
                                         urlText = cleaned
                                         if (filename.isBlank() || probed == null) {
-                                            filename = FormatUtils.extractFilenameFromUrl(cleaned)
+                                            filename = if (TorrentUrlClassifier.isMagnetUri(cleaned)) {
+                                                TorrentUrlClassifier.extractDisplayNameFromMagnet(cleaned)
+                                            } else {
+                                                FormatUtils.extractFilenameFromUrl(cleaned)
+                                            }
                                         }
                                     },
                                     singleLine = true,
@@ -332,6 +422,42 @@ fun AddDownloadScreen(
                                     Text("Batch import", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurface)
                                 }
                             }
+                            Surface(
+                                color = FetchbirdTokens.SurfaceContainer,
+                                shape = FetchBirdShapes.Chip,
+                                border = BorderStroke(1.dp, FetchbirdTokens.OutlineVariant),
+                                modifier = Modifier
+                                    .clip(FetchBirdShapes.Chip)
+                                    .clickable {
+                                        torrentFileLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(".torrent file", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurface)
+                                }
+                            }
+                            if (showLoadPlaylistChip) {
+                                Surface(
+                                    color = FetchbirdTokens.PrimaryContainer,
+                                    shape = FetchBirdShapes.Chip,
+                                    border = BorderStroke(1.dp, FetchbirdTokens.Primary),
+                                    modifier = Modifier
+                                        .clip(FetchBirdShapes.Chip)
+                                        .clickable { loadPlaylist(resolvedUrl) }
+                                ) {
+                                    Text(
+                                        text = "Load playlist",
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.OnPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                             listOf(
                                 "Sample 10 MB" to "https://proof.ovh.net/files/10Mb.dat",
                                 "Sample 100 MB" to "https://ash-speed.hetzner.com/100MB.bin"
@@ -355,6 +481,175 @@ fun AddDownloadScreen(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Playlist / Channel Picker Card
+            if (isProbingPlaylist || playlistError != null || playlistResult != null) {
+                item(key = "playlist_card", contentType = "playlist") {
+                    FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                            if (isProbingPlaylist) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = FetchbirdTokens.Primary)
+                                    Text("Loading playlist items...", style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                                }
+                            } else if (playlistError != null) {
+                                Text(playlistError!!, style = FetchbirdType.Supporting, color = FetchbirdTokens.Error)
+                            } else if (playlistResult != null) {
+                                val pl = playlistResult!!
+                                val allSelected = pl.entries.isNotEmpty() && selectedPlaylistIds.size == pl.entries.size
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)) {
+                                        Text(
+                                            text = pl.title,
+                                            style = FetchbirdType.SectionHeading,
+                                            color = FetchbirdTokens.OnSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${selectedPlaylistIds.size} of ${pl.entries.size} selected",
+                                            style = FetchbirdType.Supporting,
+                                            color = FetchbirdTokens.OnSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            selectedPlaylistIds = if (allSelected) emptySet()
+                                            else pl.entries.mapTo(LinkedHashSet()) { it.id }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (allSelected) "Clear" else "Select all",
+                                            style = FetchbirdType.ButtonLabel,
+                                            color = FetchbirdTokens.Primary
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                                ) {
+                                    listOf(
+                                        "best_hd" to "Best MP4",
+                                        "1080p" to "1080p",
+                                        "720p" to "720p",
+                                        "audio_m4a" to "M4A",
+                                        "audio_mp3_320" to "MP3 320k"
+                                    ).forEach { (fmtId, label) ->
+                                        val active = playlistFormatId == fmtId
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(FetchBirdShapes.Chip)
+                                                .background(if (active) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.SurfaceContainer)
+                                                .border(1.dp, if (active) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
+                                                .clickable { playlistFormatId = fmtId }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = FetchbirdType.Supporting,
+                                                color = if (active) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { playlistSubfolder = !playlistSubfolder },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = playlistSubfolder,
+                                        onCheckedChange = { playlistSubfolder = it },
+                                        colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.Primary)
+                                    )
+                                    Text(
+                                        text = "Save into playlist subfolder",
+                                        style = FetchbirdType.BodySm,
+                                        color = FetchbirdTokens.OnSurface
+                                    )
+                                }
+
+                                pl.entries.take(25).forEach { entry ->
+                                    val checked = entry.id in selectedPlaylistIds
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(FetchBirdShapes.Chip)
+                                            .background(FetchbirdTokens.SurfaceContainer)
+                                            .clickable {
+                                                selectedPlaylistIds = if (checked) selectedPlaylistIds - entry.id else selectedPlaylistIds + entry.id
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { isChecked ->
+                                                selectedPlaylistIds = if (isChecked) selectedPlaylistIds + entry.id else selectedPlaylistIds - entry.id
+                                            },
+                                            colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.Primary)
+                                        )
+                                        Text(
+                                            text = entry.title,
+                                            style = FetchbirdType.BodySm,
+                                            color = FetchbirdTokens.OnSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        entry.durationSeconds?.let { dur ->
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = FormatUtils.formatEta(dur),
+                                                style = FetchbirdType.MonoMetricSm,
+                                                color = FetchbirdTokens.OnSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pl.entries.size > 25) {
+                                    Text(
+                                        text = "+ ${pl.entries.size - 25} more tracks included in batch selection",
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.OnSurfaceVariant
+                                    )
+                                }
+
+                                PrimaryButton(
+                                    text = "Download ${selectedPlaylistIds.size} selected",
+                                    enabled = selectedPlaylistIds.isNotEmpty(),
+                                    icon = Icons.Outlined.Download,
+                                    onClick = {
+                                        val picked = pl.entries.filter { it.id in selectedPlaylistIds }
+                                        onSubmitPlaylist(
+                                            pl.title,
+                                            picked,
+                                            playlistFormatId,
+                                            playlistSubfolder,
+                                            workerSlider.toInt(),
+                                            wifiOnly
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
@@ -531,6 +826,52 @@ fun AddDownloadScreen(
                                                     maxLines = 1
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (probed?.isSocialMedia == true) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.ContentCut, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Clip trim (optional · mm:ss)",
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.OnSurfaceVariant
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                                ) {
+                                    listOf(
+                                        Triple(clipStart, "Start (e.g. 00:30)", { v: String -> clipStart = v }),
+                                        Triple(clipEnd, "End (e.g. 02:15)", { v: String -> clipEnd = v })
+                                    ).forEach { (value, placeholder, onChange) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .clip(FetchBirdShapes.Chip)
+                                                .background(FetchbirdTokens.SurfaceContainer)
+                                                .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
+                                                .padding(horizontal = FetchBirdSpacing.Md, vertical = 10.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (value.isEmpty()) {
+                                                Text(placeholder, style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1)
+                                            }
+                                            BasicTextField(
+                                                value = value,
+                                                onValueChange = onChange,
+                                                singleLine = true,
+                                                textStyle = FetchbirdType.MonoMetricSm.copy(color = FetchbirdTokens.OnSurface),
+                                                cursorBrush = SolidColor(FetchbirdTokens.Primary),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
                                         }
                                     }
                                 }
@@ -730,7 +1071,9 @@ fun AddDownloadScreen(
                                 checksumInput.takeIf { verifyChecksum && it.isNotBlank() },
                                 wifiOnly,
                                 true,
-                                probed
+                                probed,
+                                clipStart.takeIf { it.isNotBlank() },
+                                clipEnd.takeIf { it.isNotBlank() }
                             )
                         },
                         enabled = validUrl,
@@ -747,7 +1090,9 @@ fun AddDownloadScreen(
                                 checksumInput.takeIf { verifyChecksum && it.isNotBlank() },
                                 wifiOnly,
                                 false,
-                                probed
+                                probed,
+                                clipStart.takeIf { it.isNotBlank() },
+                                clipEnd.takeIf { it.isNotBlank() }
                             )
                         },
                         enabled = validUrl,

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FetchBird</string>
+    <string name="tile_fetchbird_label">FetchBird</string>
+    <string name="widget_fetchbird_description">Live download speed, progress, and quick controls</string>
 </resources>

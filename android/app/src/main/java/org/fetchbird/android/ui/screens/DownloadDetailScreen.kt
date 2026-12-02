@@ -23,15 +23,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderSpecial
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Http
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -57,11 +61,14 @@ import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.domain.model.SegmentState
 import org.fetchbird.android.domain.util.FormatUtils
 import org.fetchbird.android.engine.LiveTaskTelemetry
+import org.fetchbird.android.storage.ArchiveInspector
+import org.fetchbird.android.ui.components.ArchiveInspectorDialog
 import org.fetchbird.android.ui.components.EmptyState
 import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FetchbirdStackTopBar
 import org.fetchbird.android.ui.components.MetricCard
 import org.fetchbird.android.ui.components.PrimaryButton
+import org.fetchbird.android.ui.components.RefreshLinkDialog
 import org.fetchbird.android.ui.components.SecondaryButton
 import org.fetchbird.android.ui.components.SectionHeader
 import org.fetchbird.android.ui.components.SettingsDivider
@@ -75,6 +82,7 @@ import org.fetchbird.android.ui.theme.FetchBirdShapes
 import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
+import org.fetchbird.android.ui.util.FileIntentHelper
 
 @Composable
 fun DownloadDetailScreen(
@@ -84,6 +92,8 @@ fun DownloadDetailScreen(
     onBack: () -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
+    onRefreshLink: (String, String) -> Unit = { _, _ -> },
+    safTreeUri: String? = null,
     onCancel: (String, Boolean) -> Unit,
     onOpenIntegrity: (String) -> Unit,
     onOpenAuthVault: (String, String) -> Unit,
@@ -92,6 +102,8 @@ fun DownloadDetailScreen(
 ) {
     val context = LocalContext.current
     var showCancelDialog by remember { mutableStateOf(false) }
+    var showRefreshDialog by remember { mutableStateOf(false) }
+    var showArchiveDialog by remember { mutableStateOf(false) }
     var segmentsExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -235,7 +247,31 @@ fun DownloadDetailScreen(
             }
 
             // Transfer Controls
-            if (!isCompleted && item.status != DownloadStatus.CANCELED) {
+            if (isCompleted && !item.finalFileUri.isNullOrBlank()) {
+                item(key = "detail_open_share", contentType = "controls") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                    ) {
+                        PrimaryButton(
+                            text = "Open file",
+                            onClick = {
+                                FileIntentHelper.openDownloadedFile(context, item.finalFileUri, item.displayName, item.contentType)
+                            },
+                            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SecondaryButton(
+                            text = "Share",
+                            onClick = {
+                                FileIntentHelper.shareDownloadedFile(context, item.finalFileUri, item.displayName, item.contentType)
+                            },
+                            icon = Icons.Outlined.Share,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else if (!isCompleted && item.status != DownloadStatus.CANCELED) {
                 item(key = "detail_controls", contentType = "controls") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -260,6 +296,26 @@ fun DownloadDetailScreen(
             // Tools & Troubleshooting Actions
             item(key = "detail_tools", contentType = "tools") {
                 SettingsGroup(title = "Tools") {
+                    if (isCompleted && !item.finalFileUri.isNullOrBlank() && ArchiveInspector.isInspectableArchive(item.displayName)) {
+                        SettingsRow(
+                            title = "Inspect & extract archive",
+                            subtitle = "Preview entries and unzip to FetchBird folder",
+                            icon = Icons.Outlined.FolderZip,
+                            iconTint = FetchbirdTokens.Primary,
+                            onClick = { showArchiveDialog = true }
+                        )
+                        SettingsDivider()
+                    }
+                    if (!isCompleted && !isRunning) {
+                        SettingsRow(
+                            title = "Refresh expired link",
+                            subtitle = "Paste a new source URL and resume from staged bytes",
+                            icon = Icons.Outlined.Link,
+                            iconTint = FetchbirdTokens.Primary,
+                            onClick = { showRefreshDialog = true }
+                        )
+                        SettingsDivider()
+                    }
                     if (item.status == DownloadStatus.CONFLICT) {
                         SettingsRow(
                             title = "Resolve file conflict",
@@ -415,6 +471,22 @@ fun DownloadDetailScreen(
                 }
             }
         }
+    }
+
+    if (showRefreshDialog && item != null) {
+        RefreshLinkDialog(
+            item = item,
+            onDismiss = { showRefreshDialog = false },
+            onSubmitNewUrl = { freshUrl -> onRefreshLink(item.id, freshUrl) }
+        )
+    }
+
+    if (showArchiveDialog && item != null) {
+        ArchiveInspectorDialog(
+            item = item,
+            safTreeUri = safTreeUri,
+            onDismiss = { showArchiveDialog = false }
+        )
     }
 
     if (showCancelDialog && item != null) {

@@ -16,6 +16,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.fetchbird.android.domain.model.PlaylistEntry
+import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.model.SocialMediaFormatOption
 import org.fetchbird.android.domain.util.FormatUtils
@@ -24,6 +26,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CancellationException
@@ -40,6 +44,13 @@ internal data class SocialRawFormat(
     val fileSizeBytes: Long?,
     val tbrKbps: Int = 0,
     val abrKbps: Int = 0
+)
+
+data class SocialTaskOptions(
+    val formatId: String = "best_hd",
+    val clipStart: String? = null,
+    val clipEnd: String? = null,
+    val subfolder: String? = null
 )
 
 object SocialUrlClassifier {
@@ -202,6 +213,160 @@ object SocialUrlClassifier {
     }
 
     fun encodeCredentialRef(formatId: String): String = "$FORMAT_REF_PREFIX$formatId"
+
+    fun encodeTaskOptions(options: SocialTaskOptions): String {
+        val cleanFmt = options.formatId.trim().ifBlank { "best_hd" }
+        val start = normalizeTimestamp(options.clipStart)
+        val end = normalizeTimestamp(options.clipEnd)
+        val sub = options.subfolder?.trim()?.takeIf { it.isNotEmpty() }
+        if (start == null && end == null && sub == null) {
+            return "$FORMAT_REF_PREFIX$cleanFmt"
+        }
+        return buildString {
+            append(FORMAT_REF_PREFIX).append(cleanFmt)
+            if (start != null || end != null) {
+                append("|trim=").append(start.orEmpty()).append('~').append(end.orEmpty())
+            }
+            if (sub != null) {
+                append("|sub=").append(URLEncoder.encode(sub, "UTF-8"))
+            }
+        }
+    }
+
+    fun decodeTaskOptions(credentialRef: String?): SocialTaskOptions {
+        if (credentialRef.isNullOrBlank() || !credentialRef.startsWith(FORMAT_REF_PREFIX)) {
+            return SocialTaskOptions()
+        }
+        val payload = credentialRef.removePrefix(FORMAT_REF_PREFIX)
+        val parts = payload.split('|')
+        val fmt = parts.firstOrNull()?.trim().orEmpty().ifBlank { "best_hd" }
+        var clipStart: String? = null
+        var clipEnd: String? = null
+        var subfolder: String? = null
+        for (part in parts.drop(1)) {
+            when {
+                part.startsWith("trim=") -> {
+                    val range = part.removePrefix("trim=").split('~', limit = 2)
+                    clipStart = normalizeTimestamp(range.getOrNull(0))
+                    clipEnd = normalizeTimestamp(range.getOrNull(1))
+                }
+                part.startsWith("sub=") -> {
+                    subfolder = runCatching {
+                        URLDecoder.decode(part.removePrefix("sub="), "UTF-8")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+        return SocialTaskOptions(formatId = fmt, clipStart = clipStart, clipEnd = clipEnd, subfolder = subfolder)
+    }
+
+    fun normalizeTimestamp(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val segments = trimmed.split(':')
+        if (segments.size !in 1..3) return null
+        val nums = segments.map { it.toIntOrNull() ?: return null }
+        if (nums.any { it < 0 }) return null
+        return when (nums.size) {
+            1 -> {
+                val totalSec = nums[0]
+                val hrs = totalSec / 3600
+                val rem = totalSec % 3600
+                val mins = rem / 60
+                val secs = rem % 60
+                if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+                else String.format(Locale.US, "%02d:%02d", mins, secs)
+            }
+            2 -> {
+                val mins = nums[0]
+                val secs = nums[1]
+                if (secs >= 60) return null
+                String.format(Locale.US, "%02d:%02d", mins, secs)
+            }
+            else -> {
+                val hrs = nums[0]
+                val mins = nums[1]
+                val secs = nums[2]
+                if (mins >= 60 || secs >= 60) return null
+                String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+            }
+        }
+    }
+
+    fun buildDownloadSectionArg(clipStart: String?, clipEnd: String?): String? {
+        val s = normalizeTimestamp(clipStart)
+        val e = normalizeTimestamp(clipEnd)
+        if (s == null && e == null) return null
+        return "*${s ?: "00:00"}-${e ?: "inf"}"
+    }
+
+    fun isPlaylistOrChannelUrl(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val path = uri.rawPath?.lowercase(Locale.ROOT).orEmpty()
+        val query = uri.rawQuery?.lowercase(Locale.ROOT).orEmpty()
+        if (!isSocialMediaUrl(rawUrl)) return false
+        if (hasExplicitPlaylistPath(rawUrl)) return true
+        return (host.contains("youtube") || host.endsWith("youtu.be")) &&
+            (query.contains("list=") || path.startsWith("/watch")) &&
+            query.contains("list=")
+    }
+
+    fun hasExplicitPlaylistPath(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val path = uri.rawPath?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            host.contains("youtube") -> path.startsWith("/playlist") ||
+                path.startsWith("/channel/") ||
+                path.startsWith("/@") ||
+                path.startsWith("/c/") ||
+                path.startsWith("/user/")
+            host.contains("soundcloud") -> path.contains("/sets/")
+            host.contains("vimeo") -> path.contains("/showcase/")
+            else -> path.contains("/playlist")
+        }
+    }
+
+    internal fun parsePlaylistJson(rawJson: String, sourceUrl: String): PlaylistProbeResult {
+        val json = JSONObject(rawJson)
+        val playlistTitle = json.optString("title", "").takeIf { it.isNotBlank() } ?: "Playlist"
+        val uploader = json.optString("uploader", "").takeIf { it.isNotBlank() }
+            ?: json.optString("channel", "").takeIf { it.isNotBlank() }
+        val entriesArray = json.optJSONArray("entries")
+        val entries = ArrayList<PlaylistEntry>()
+        if (entriesArray != null) {
+            for (i in 0 until entriesArray.length()) {
+                val obj = entriesArray.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: "item_${i + 1}"
+                val title = obj.optString("title", "").takeIf { it.isNotBlank() && it != "[Private video]" && it != "[Deleted video]" }
+                    ?: continue
+                val rawEntryUrl = obj.optString("webpage_url", "").takeIf { it.startsWith("http", true) }
+                    ?: obj.optString("url", "").takeIf { it.isNotBlank() }
+                    ?: id
+                val resolvedUrl = when {
+                    rawEntryUrl.startsWith("http://", true) || rawEntryUrl.startsWith("https://", true) -> rawEntryUrl
+                    isYouTubeUrl(sourceUrl) -> "https://www.youtube.com/watch?v=$rawEntryUrl"
+                    else -> rawEntryUrl
+                }
+                val dur = obj.optDouble("duration", 0.0).toLong().takeIf { it > 0L }
+                entries.add(
+                    PlaylistEntry(
+                        id = id,
+                        title = title,
+                        url = resolvedUrl,
+                        durationSeconds = dur
+                    )
+                )
+            }
+        }
+        return PlaylistProbeResult(
+            title = playlistTitle,
+            uploader = uploader,
+            sourceUrl = sourceUrl,
+            entries = entries
+        )
+    }
 
     fun isYouTubeUrl(rawUrl: String): Boolean {
         val host = runCatching { URI(rawUrl.trim()).host?.lowercase() }.getOrNull() ?: return false
@@ -377,8 +542,8 @@ object SocialUrlClassifier {
     }
 
     fun resolveFormatOption(formatIdOrRef: String?): SocialMediaFormatOption {
-        val id = formatIdOrRef?.removePrefix(FORMAT_REF_PREFIX)?.trim().orEmpty()
-        return defaultFormats.firstOrNull { it.id == id } ?: defaultFormats.first()
+        val raw = formatIdOrRef?.removePrefix(FORMAT_REF_PREFIX)?.substringBefore('|')?.trim().orEmpty()
+        return defaultFormats.firstOrNull { it.id == raw } ?: defaultFormats.first()
     }
 
     internal fun buildFormatOptions(
@@ -530,15 +695,26 @@ class SocialMediaExtractor(private val context: Context) {
     private fun applyCommonOptions(
         request: YoutubeDLRequest,
         url: String,
-        includeRemoteComponents: Boolean = false
+        includeRemoteComponents: Boolean = false,
+        allowPlaylist: Boolean = false,
+        proxyUrl: String? = null,
+        cookiesFile: File? = null
     ) {
         request.apply {
-            addOption("--no-playlist")
+            if (!allowPlaylist) {
+                addOption("--no-playlist")
+            }
             addOption("--no-warnings")
             addOption("--no-check-certificates")
             addOption("--no-check-formats")
             addOption("--socket-timeout", "25")
             addOption("--extractor-retries", "3")
+            if (!proxyUrl.isNullOrBlank()) {
+                addOption("--proxy", proxyUrl.trim())
+            }
+            if (cookiesFile != null && cookiesFile.isFile && cookiesFile.length() > 32L) {
+                addOption("--cookies", cookiesFile.absolutePath)
+            }
             if (includeRemoteComponents && SocialUrlClassifier.isYouTubeUrl(url)) {
                 addOption("--remote-components", "ejs:github")
             }
@@ -599,7 +775,46 @@ class SocialMediaExtractor(private val context: Context) {
         )
     }
 
-    suspend fun extractMetadata(url: String): ProbeMetadata = withContext(Dispatchers.IO) {
+    suspend fun extractPlaylist(
+        url: String,
+        proxyUrl: String? = null,
+        cookiesFile: File? = null
+    ): PlaylistProbeResult = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
+        val request = YoutubeDLRequest(trimmed).apply {
+            applyCommonOptions(
+                this,
+                trimmed,
+                includeRemoteComponents = false,
+                allowPlaylist = true,
+                proxyUrl = proxyUrl,
+                cookiesFile = cookiesFile
+            )
+            addOption("--yes-playlist")
+            addOption("--flat-playlist")
+            addOption("--playlist-end", "100")
+            addOption("--dump-single-json")
+        }
+        val response = activeWithTracking {
+            YoutubeDL.getInstance().execute(request)
+        }
+        val rawJson = response.out?.trim().orEmpty()
+        if (!rawJson.startsWith("{")) {
+            throw IllegalStateException("Could not load playlist entries from link")
+        }
+        val parsed = SocialUrlClassifier.parsePlaylistJson(rawJson, trimmed)
+        if (parsed.entries.isEmpty()) {
+            throw IllegalStateException("No playable items found in playlist")
+        }
+        parsed
+    }
+
+    suspend fun extractMetadata(
+        url: String,
+        proxyUrl: String? = null,
+        cookiesFile: File? = null
+    ): ProbeMetadata = withContext(Dispatchers.IO) {
         ensureInitialized()
         val startNs = System.nanoTime()
         val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
@@ -610,7 +825,7 @@ class SocialMediaExtractor(private val context: Context) {
                 t is CancellationException
 
         fun buildStage2Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
-            applyCommonOptions(this, trimmed, includeRemoteComponents = true)
+            applyCommonOptions(this, trimmed, includeRemoteComponents = true, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
             addOption("--force-ipv4")
             if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
                 addOption("--extractor-args", "youtube:player_client=android_vr,tv,web_safari")
@@ -620,7 +835,7 @@ class SocialMediaExtractor(private val context: Context) {
         }
 
         fun buildStage3Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
-            applyCommonOptions(this, trimmed, includeRemoteComponents = false)
+            applyCommonOptions(this, trimmed, includeRemoteComponents = false, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
             addOption("--force-ipv4")
             if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
                 addOption("--extractor-args", "youtube:player_client=tv,mweb,android_sdkless,web")
@@ -633,7 +848,7 @@ class SocialMediaExtractor(private val context: Context) {
             activeWithTracking {
                 try {
                     val request = YoutubeDLRequest(trimmed).apply {
-                        applyCommonOptions(this, trimmed, includeRemoteComponents = false)
+                        applyCommonOptions(this, trimmed, includeRemoteComponents = false, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
                     }
                     fetchVideoInfoAndCache(trimmed, request)
                 } catch (primaryErr: Throwable) {
@@ -692,6 +907,12 @@ class SocialMediaExtractor(private val context: Context) {
         workDir: File,
         speedLimitBytesPerSec: Long,
         workerCount: Int = 16,
+        taskOptions: SocialTaskOptions = SocialTaskOptions(),
+        embedMetadata: Boolean = true,
+        embedSubtitles: Boolean = false,
+        sponsorBlockEnabled: Boolean = false,
+        proxyUrl: String? = null,
+        cookiesFile: File? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: suspend (progressPct: Float, downloadedBytes: Long, totalBytesHint: Long?, speedBps: Long, etaSeconds: Long?) -> Unit
     ): File = withContext(Dispatchers.IO) {
@@ -699,7 +920,9 @@ class SocialMediaExtractor(private val context: Context) {
         workDir.mkdirs()
 
         val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
-        val multiConnEnabled = aria2cReady && workerCount > 1
+        val sectionArg = SocialUrlClassifier.buildDownloadSectionArg(taskOptions.clipStart, taskOptions.clipEnd)
+        val hasClipTrim = sectionArg != null
+        val multiConnEnabled = aria2cReady && workerCount > 1 && !hasClipTrim
 
         fun clearTransientFiles(includeParts: Boolean) {
             workDir.listFiles()?.forEach { file ->
@@ -721,12 +944,12 @@ class SocialMediaExtractor(private val context: Context) {
         ) {
             val request = if (infoJsonFile != null) {
                 YoutubeDLRequest(emptyList()).apply {
-                    applyCommonOptions(this, trimmed, includeRemoteComponents = false)
+                    applyCommonOptions(this, trimmed, includeRemoteComponents = false, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
                     addOption("--load-info-json", infoJsonFile.absolutePath)
                 }
             } else {
                 YoutubeDLRequest(trimmed).apply {
-                    applyCommonOptions(this, trimmed, includeRemoteComponents = includeRemoteComponents)
+                    applyCommonOptions(this, trimmed, includeRemoteComponents = includeRemoteComponents, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
                 }
             }
             request.apply {
@@ -738,6 +961,26 @@ class SocialMediaExtractor(private val context: Context) {
                 addOption("--http-chunk-size", "10M")
                 if (useAria2c) {
                     addOption("--downloader", "libaria2c.so")
+                }
+                if (sectionArg != null) {
+                    addOption("--download-sections", sectionArg)
+                    addOption("--force-keyframes-at-cuts")
+                }
+                if (embedMetadata) {
+                    addOption("--embed-metadata")
+                    addOption("--embed-chapters")
+                    if (!formatOption.isAudioOnly || formatOption.audioFormatArg != null || formatOption.ext == "m4a") {
+                        addOption("--embed-thumbnail")
+                    }
+                }
+                if (embedSubtitles && !formatOption.isAudioOnly) {
+                    addOption("--write-subs")
+                    addOption("--write-auto-subs")
+                    addOption("--embed-subs")
+                    addOption("--sub-langs", "en.*,en")
+                }
+                if (sponsorBlockEnabled && SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+                    addOption("--sponsorblock-remove", "sponsor,intro,outro,selfpromo")
                 }
                 addOption("-f", formatOption.selector)
                 if (formatOption.isAudioOnly && !formatOption.audioFormatArg.isNullOrBlank()) {

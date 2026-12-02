@@ -68,6 +68,15 @@ object FormatUtils {
         return match?.value?.trimEnd('.', ',', ';', ')', ']', '!')
     }
 
+    fun extractFirstDownloadableUrl(rawText: String?): String? {
+        if (rawText.isNullOrBlank()) return null
+        val magnetMatch = Regex("""magnet:\?[^\s<>"'`]+""", RegexOption.IGNORE_CASE).find(rawText.trim())
+        if (magnetMatch != null) {
+            return magnetMatch.value.trimEnd('.', ',', ';', ')', ']', '!')
+        }
+        return extractFirstHttpUrl(rawText)
+    }
+
     fun extractHost(url: String): String {
         return try {
             URI(url).host?.lowercase(Locale.ROOT) ?: url

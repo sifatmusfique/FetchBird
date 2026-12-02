@@ -36,8 +36,8 @@ android {
         applicationId = "org.fetchbird.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -133,4 +133,5 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -1,5 +1,9 @@
 package org.fetchbird.android.ui.screens
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,34 +23,48 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.BrightnessMedium
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Http
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material.icons.outlined.VpnLock
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,12 +72,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import org.fetchbird.android.BuildConfig
+import org.fetchbird.android.core.security.CookieExportManager
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.data.preferences.ThemeMode
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.engine.AppUpdateChecker
+import org.fetchbird.android.engine.AppUpdateInfo
+import org.fetchbird.android.network.ProxyConfig
 import org.fetchbird.android.ui.components.SettingsDivider
 import org.fetchbird.android.ui.components.SettingsGroup
 import org.fetchbird.android.ui.components.SettingsRow
@@ -110,13 +137,61 @@ fun SettingsScreen(
     onUpdateExtractors: suspend () -> String = { "Ready" },
     onSelectThemeMode: (ThemeMode) -> Unit = { mode -> onToggleDarkTheme(mode == ThemeMode.DARK) },
     onSelectSpeedLimit: (Long) -> Unit = { onCycleSpeedLimit() },
+    onToggleAutoCategorize: (Boolean) -> Unit = {},
+    onToggleAutoExtractArchives: (Boolean) -> Unit = {},
+    onToggleSha256Sidecar: (Boolean) -> Unit = {},
+    onToggleEmbedMetadata: (Boolean) -> Unit = {},
+    onToggleEmbedSubtitles: (Boolean) -> Unit = {},
+    onToggleSponsorBlock: (Boolean) -> Unit = {},
+    onUpdateProxy: (ProxyConfig) -> Unit = {},
+    onOpenSocialCookies: () -> Unit = {},
+    onExportBackup: suspend (Uri) -> Result<Int> = { Result.success(0) },
+    onImportBackup: suspend (Uri) -> Result<Pair<Int, Int>> = { Result.success(0 to 0) },
     listState: LazyListState = rememberLazyListState()
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var extractorStatus by remember { mutableStateOf("YouTube, Instagram, TikTok, Facebook & more") }
     var updatingExtractors by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showSpeedLimitDialog by remember { mutableStateOf(false) }
+    var showProxyDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf("Installed: v${BuildConfig.VERSION_NAME}") }
+    var downloadingUpdatePct by remember { mutableIntStateOf(-1) }
+    val savedCookiesCount = remember { CookieExportManager.getSavedCookieCount(context) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                onExportBackup(uri).onSuccess { count ->
+                    Toast.makeText(context, "Exported backup ($count transfers)", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Backup export failed", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                onImportBackup(uri).onSuccess { (dlCount, hdrCount) ->
+                    Toast.makeText(context, "Restored settings, $dlCount items & $hdrCount headers", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Backup import failed", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val appearanceLabel = when (settingsState.themeMode) {
         ThemeMode.SYSTEM -> "System default"
@@ -229,6 +304,203 @@ fun SettingsScreen(
                     modifier = Modifier.defaultMinSize(minHeight = FetchBirdDimensions.MinTouchTarget)
                 ) {
                     Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                }
+            }
+        )
+    }
+
+    if (showProxyDialog) {
+        var enabled by remember { mutableStateOf(settingsState.proxyConfig.enabled) }
+        var proxyType by remember { mutableStateOf(settingsState.proxyConfig.normalizedType) }
+        var host by remember { mutableStateOf(settingsState.proxyConfig.host) }
+        var portText by remember { mutableStateOf(settingsState.proxyConfig.port.toString()) }
+        var username by remember { mutableStateOf(settingsState.proxyConfig.username) }
+        var password by remember { mutableStateOf(settingsState.proxyConfig.password) }
+
+        AlertDialog(
+            onDismissRequest = { showProxyDialog = false },
+            containerColor = FetchbirdTokens.Surface,
+            title = { Text("Proxy settings", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Use proxy", style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { enabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = FetchbirdTokens.OnPrimary, checkedTrackColor = FetchbirdTokens.Primary)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                        listOf(ProxyConfig.TYPE_HTTP, ProxyConfig.TYPE_SOCKS5).forEach { typeOpt ->
+                            val selected = proxyType == typeOpt
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(FetchBirdShapes.Chip)
+                                    .background(if (selected) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.SurfaceContainer)
+                                    .border(1.dp, if (selected) FetchbirdTokens.Primary else FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
+                                    .clickable { proxyType = typeOpt }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(typeOpt, style = FetchbirdType.ButtonLabel, color = if (selected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurface)
+                            }
+                        }
+                    }
+                    ProxyInputField(value = host, onValueChange = { host = it }, placeholder = "Host (e.g. 127.0.0.1)")
+                    ProxyInputField(
+                        value = portText,
+                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                        placeholder = "Port (e.g. 8080)",
+                        keyboardType = KeyboardType.Number
+                    )
+                    ProxyInputField(value = username, onValueChange = { username = it }, placeholder = "Username (optional)")
+                    ProxyInputField(value = password, onValueChange = { password = it }, placeholder = "Password (optional)", isPassword = true)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val port = (portText.toIntOrNull() ?: 8080).coerceIn(1, 65535)
+                        onUpdateProxy(
+                            ProxyConfig(
+                                enabled = enabled,
+                                type = proxyType,
+                                host = host.trim(),
+                                port = port,
+                                username = username.trim(),
+                                password = password
+                            )
+                        )
+                        showProxyDialog = false
+                    }
+                ) {
+                    Text("Save", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showProxyDialog = false }) {
+                    Text("Cancel", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                }
+            }
+        )
+    }
+
+    if (showBackupDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = false },
+            containerColor = FetchbirdTokens.Surface,
+            title = { Text("Backup & restore", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface) },
+            text = {
+                Text(
+                    "Export settings, transfer history, schedules, and non-secret headers to a portable JSON file, or restore from an existing backup.",
+                    style = FetchbirdType.BodySm,
+                    color = FetchbirdTokens.OnSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBackupDialog = false
+                        exportBackupLauncher.launch("fetchbird-backup-${System.currentTimeMillis() / 1000}.json")
+                    }
+                ) {
+                    Text("Export JSON", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showBackupDialog = false
+                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                        }
+                    ) {
+                        Text("Import JSON", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                    }
+                    TextButton(onClick = { showBackupDialog = false }) {
+                        Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showUpdateDialog && updateInfo != null) {
+        val info = updateInfo!!
+        AlertDialog(
+            onDismissRequest = { if (downloadingUpdatePct < 0) showUpdateDialog = false },
+            containerColor = FetchbirdTokens.Surface,
+            title = {
+                Text(
+                    text = if (info.isUpdateAvailable) "Update v${info.latestVersion} available" else "You're up to date",
+                    style = FetchbirdType.SectionHeading,
+                    color = FetchbirdTokens.OnSurface
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                    Text(
+                        text = "Installed: v${info.currentVersion} · Latest: v${info.latestVersion}",
+                        style = FetchbirdType.MonoMetricSm,
+                        color = FetchbirdTokens.OnSurfaceVariant
+                    )
+                    if (info.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = info.releaseNotes.take(400),
+                            style = FetchbirdType.BodySm,
+                            color = FetchbirdTokens.OnSurfaceVariant
+                        )
+                    }
+                    if (downloadingUpdatePct in 0..100) {
+                        LinearProgressIndicator(
+                            progress = { downloadingUpdatePct / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = FetchbirdTokens.Primary
+                        )
+                        Text("Downloading APK ($downloadingUpdatePct%)...", style = FetchbirdType.Supporting, color = FetchbirdTokens.Primary)
+                    }
+                }
+            },
+            confirmButton = {
+                if (info.isUpdateAvailable && info.apkDownloadUrl != null) {
+                    TextButton(
+                        enabled = downloadingUpdatePct < 0,
+                        onClick = {
+                            scope.launch {
+                                downloadingUpdatePct = 0
+                                AppUpdateChecker.downloadAndVerifyApk(
+                                    context = context,
+                                    info = info,
+                                    proxy = settingsState.proxyConfig.toJavaProxy(),
+                                    onProgress = { pct -> downloadingUpdatePct = pct }
+                                ).onSuccess { apkFile ->
+                                    downloadingUpdatePct = -1
+                                    showUpdateDialog = false
+                                    AppUpdateChecker.launchApkInstaller(context, apkFile)
+                                }.onFailure { err ->
+                                    downloadingUpdatePct = -1
+                                    Toast.makeText(context, err.message ?: "Update download failed", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = if (downloadingUpdatePct >= 0) "Downloading..." else "Download & install",
+                            style = FetchbirdType.ButtonLabel,
+                            color = FetchbirdTokens.Primary
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = downloadingUpdatePct < 0, onClick = { showUpdateDialog = false }) {
+                    Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
                 }
             }
         )
@@ -394,6 +666,36 @@ fun SettingsScreen(
 
                 SettingsDivider()
 
+                SettingsToggleRow(
+                    title = "Auto-categorize by file type",
+                    subtitle = "Sort Video, Audio, APKs, Archives & Documents into subfolders",
+                    icon = Icons.Outlined.Category,
+                    checked = settingsState.autoCategorizeByType,
+                    onCheckedChange = onToggleAutoCategorize
+                )
+
+                SettingsDivider()
+
+                SettingsToggleRow(
+                    title = "Auto-extract ZIP archives",
+                    subtitle = "Unpack completed .zip files cleanly into FetchBird folders",
+                    icon = Icons.Outlined.FolderZip,
+                    checked = settingsState.autoExtractArchives,
+                    onCheckedChange = onToggleAutoExtractArchives
+                )
+
+                SettingsDivider()
+
+                SettingsToggleRow(
+                    title = "Generate .sha256 sidecar files",
+                    subtitle = "Save a checksum manifest alongside completed downloads",
+                    icon = Icons.Outlined.Tag,
+                    checked = settingsState.autoGenerateSha256Manifest,
+                    onCheckedChange = onToggleSha256Sidecar
+                )
+
+                SettingsDivider()
+
                 SettingsRow(
                     title = "Social media extractors",
                     subtitle = extractorStatus,
@@ -416,6 +718,43 @@ fun SettingsScreen(
             }
         }
 
+        // Media & social
+        item(key = "sec_media_social", contentType = "settings_group") {
+            SettingsGroup(title = "Media & social") {
+                SettingsToggleRow(
+                    title = "Embed metadata & cover art",
+                    subtitle = "Attach title tags, chapters, and album/video thumbnail",
+                    icon = Icons.Outlined.VideoLibrary,
+                    checked = settingsState.embedMediaMetadata,
+                    onCheckedChange = onToggleEmbedMetadata
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title = "Embed subtitles",
+                    subtitle = "Download and mux available captions into MP4/MKV videos",
+                    icon = Icons.Outlined.Subtitles,
+                    checked = settingsState.embedSubtitles,
+                    onCheckedChange = onToggleEmbedSubtitles
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title = "Skip YouTube sponsors",
+                    subtitle = "Remove sponsor, intro, outro & self-promo segments",
+                    icon = Icons.Outlined.Tune,
+                    checked = settingsState.sponsorBlockEnabled,
+                    onCheckedChange = onToggleSponsorBlock
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Social sign-in cookies",
+                    subtitle = "Authenticate YouTube/Instagram/X for private downloads",
+                    valueText = if (savedCookiesCount > 0) "$savedCookiesCount saved" else "Open",
+                    icon = Icons.Outlined.Key,
+                    onClick = onOpenSocialCookies
+                )
+            }
+        }
+
         // Network & scheduling
         item(key = "sec_network", contentType = "settings_group") {
             SettingsGroup(title = "Network & scheduling") {
@@ -425,6 +764,14 @@ fun SettingsScreen(
                     valueText = speedLimitLabel,
                     icon = Icons.Outlined.Speed,
                     onClick = { showSpeedLimitDialog = true }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Proxy (HTTP / SOCKS5)",
+                    subtitle = "Route direct, yt-dlp & torrent traffic through a proxy",
+                    valueText = settingsState.proxyConfig.summaryLabel(),
+                    icon = Icons.Outlined.VpnLock,
+                    onClick = { showProxyDialog = true }
                 )
                 SettingsDivider()
                 SettingsToggleRow(
@@ -490,6 +837,13 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsRow(
+                    title = "Backup & restore",
+                    subtitle = "Export or import settings and download history JSON",
+                    icon = Icons.Outlined.Backup,
+                    onClick = { showBackupDialog = true }
+                )
+                SettingsDivider()
+                SettingsRow(
                     title = "Diagnostic logs & export",
                     subtitle = "Inspect engine events and export redacted bundles",
                     icon = Icons.Outlined.Terminal,
@@ -504,11 +858,77 @@ fun SettingsScreen(
                 SettingsRow(
                     title = "FetchBird",
                     subtitle = "$rustEngineVersion · Apache-2.0 license",
-                    valueText = "v0.1.0-alpha",
+                    valueText = "v${BuildConfig.VERSION_NAME}",
                     icon = Icons.Outlined.Info,
                     showChevron = false
                 )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Check for updates",
+                    subtitle = updateStatusText,
+                    valueText = if (checkingUpdate) "Checking..." else "Check",
+                    icon = Icons.Outlined.SystemUpdate,
+                    enabled = !checkingUpdate,
+                    showChevron = false,
+                    onClick = {
+                        scope.launch {
+                            checkingUpdate = true
+                            updateStatusText = "Checking GitHub releases..."
+                            AppUpdateChecker.checkForUpdate(
+                                currentVersion = BuildConfig.VERSION_NAME,
+                                proxy = settingsState.proxyConfig.toJavaProxy()
+                            ).onSuccess { info ->
+                                updateInfo = info
+                                updateStatusText = if (info.isUpdateAvailable) {
+                                    "Update available: v${info.latestVersion}"
+                                } else {
+                                    "Up to date (v${info.currentVersion})"
+                                }
+                                showUpdateDialog = true
+                            }.onFailure { err ->
+                                updateStatusText = "Check failed (${err.message?.take(36) ?: "offline"})"
+                            }
+                            checkingUpdate = false
+                        }
+                    }
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ProxyInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = FetchBirdDimensions.MinTouchTarget)
+            .clip(FetchBirdShapes.Input)
+            .background(FetchbirdTokens.SurfaceContainer)
+            .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Input)
+            .padding(horizontal = FetchBirdSpacing.Md, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(placeholder, style = FetchbirdType.BodySm, color = FetchbirdTokens.OnSurfaceVariant)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = FetchbirdType.BodySm.copy(color = FetchbirdTokens.OnSurface),
+                cursorBrush = SolidColor(FetchbirdTokens.Primary),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

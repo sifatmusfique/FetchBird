@@ -172,6 +172,22 @@ data class SniffedMediaItem(
 )
 
 @Immutable
+data class PlaylistEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationSeconds: Long? = null
+)
+
+@Immutable
+data class PlaylistProbeResult(
+    val title: String,
+    val uploader: String?,
+    val sourceUrl: String,
+    val entries: List<PlaylistEntry>
+)
+
+@Immutable
 data class ScheduleRules(
     val enabled: Boolean = true,
     val startHour: Int = 2,

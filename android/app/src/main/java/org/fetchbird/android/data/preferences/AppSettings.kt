@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.fetchbird.android.domain.model.ScheduleRules
+import org.fetchbird.android.network.ProxyConfig
 import org.fetchbird.android.storage.saf.SafManager
 
 enum class ThemeMode {
@@ -54,6 +55,12 @@ data class AppSettingsState(
     val snifferAutoDetectPlaylists: Boolean = true,
     val snifferInterceptDirectFiles: Boolean = true,
     val snifferStripCrossOriginReferer: Boolean = true,
+    val autoCategorizeByType: Boolean = false,
+    val autoExtractArchives: Boolean = false,
+    val embedMediaMetadata: Boolean = true,
+    val embedSubtitles: Boolean = false,
+    val sponsorBlockEnabled: Boolean = false,
+    val proxyConfig: ProxyConfig = ProxyConfig(),
     val scheduleRules: ScheduleRules = ScheduleRules()
 ) {
     fun resolveDarkTheme(systemIsDark: Boolean): Boolean = when (themeMode) {
@@ -108,6 +115,19 @@ class AppSettings(context: Context) {
             snifferAutoDetectPlaylists = prefs.getBoolean("sniffer_playlists", true),
             snifferInterceptDirectFiles = prefs.getBoolean("sniffer_direct", true),
             snifferStripCrossOriginReferer = prefs.getBoolean("sniffer_strip_ref", true),
+            autoCategorizeByType = prefs.getBoolean("auto_categorize", false),
+            autoExtractArchives = prefs.getBoolean("auto_extract_archives", false),
+            embedMediaMetadata = prefs.getBoolean("embed_media_metadata", true),
+            embedSubtitles = prefs.getBoolean("embed_subtitles", false),
+            sponsorBlockEnabled = prefs.getBoolean("sponsorblock_enabled", false),
+            proxyConfig = ProxyConfig(
+                enabled = prefs.getBoolean("proxy_enabled", false),
+                type = prefs.getString("proxy_type", ProxyConfig.TYPE_HTTP) ?: ProxyConfig.TYPE_HTTP,
+                host = prefs.getString("proxy_host", "") ?: "",
+                port = prefs.getInt("proxy_port", 8080).coerceIn(1, 65535),
+                username = prefs.getString("proxy_username", "") ?: "",
+                password = prefs.getString("proxy_password", "") ?: ""
+            ),
             scheduleRules = ScheduleRules(
                 enabled = prefs.getBoolean("sched_enabled", true),
                 startHour = prefs.getInt("sched_start_hour", 2),
@@ -149,6 +169,17 @@ class AppSettings(context: Context) {
             putBoolean("sniffer_playlists", next.snifferAutoDetectPlaylists)
             putBoolean("sniffer_direct", next.snifferInterceptDirectFiles)
             putBoolean("sniffer_strip_ref", next.snifferStripCrossOriginReferer)
+            putBoolean("auto_categorize", next.autoCategorizeByType)
+            putBoolean("auto_extract_archives", next.autoExtractArchives)
+            putBoolean("embed_media_metadata", next.embedMediaMetadata)
+            putBoolean("embed_subtitles", next.embedSubtitles)
+            putBoolean("sponsorblock_enabled", next.sponsorBlockEnabled)
+            putBoolean("proxy_enabled", next.proxyConfig.enabled)
+            putString("proxy_type", next.proxyConfig.normalizedType)
+            putString("proxy_host", next.proxyConfig.host.trim())
+            putInt("proxy_port", next.proxyConfig.port.coerceIn(1, 65535))
+            putString("proxy_username", next.proxyConfig.username.trim())
+            putString("proxy_password", next.proxyConfig.password)
             putBoolean("sched_enabled", next.scheduleRules.enabled)
             putInt("sched_start_hour", next.scheduleRules.startHour)
             putInt("sched_end_hour", next.scheduleRules.endHour)

@@ -3,4 +3,5 @@
     <files-path name="staging" path="staging/" />
     <files-path name="downloads" path="downloads/" />
     <cache-path name="diagnostics" path="diagnostics/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

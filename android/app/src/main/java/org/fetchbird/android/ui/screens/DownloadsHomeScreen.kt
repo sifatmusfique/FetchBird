@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Check
@@ -44,13 +45,16 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SignalCellularAlt
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.VideoFile
@@ -90,11 +94,14 @@ import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.domain.util.FormatUtils
 import org.fetchbird.android.network.NetworkStatus
+import org.fetchbird.android.storage.ArchiveInspector
+import org.fetchbird.android.ui.components.ArchiveInspectorDialog
 import org.fetchbird.android.ui.components.ConfirmationDialog
 import org.fetchbird.android.ui.components.EmptyState
 import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FilterChipGroup
 import org.fetchbird.android.ui.components.FilterChipItem
+import org.fetchbird.android.ui.components.RefreshLinkDialog
 import org.fetchbird.android.ui.components.SearchField
 import org.fetchbird.android.ui.components.SelectionActionBar
 import org.fetchbird.android.ui.components.SelectionCheckBadge
@@ -106,6 +113,7 @@ import org.fetchbird.android.ui.theme.FetchBirdShapes
 import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
+import org.fetchbird.android.ui.util.FileIntentHelper
 import java.util.Locale
 
 enum class HomeFilter(val label: String) {
@@ -142,6 +150,8 @@ fun DownloadsHomeScreen(
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onRedownload: (String) -> Unit = {},
+    onRefreshLink: (String, String) -> Unit = { _, _ -> },
+    safTreeUri: String? = null,
     onCancel: (String) -> Unit,
     onDelete: (String) -> Unit,
     onAddClick: () -> Unit,
@@ -156,6 +166,8 @@ fun DownloadsHomeScreen(
     var sortOrder by remember { mutableStateOf(HomeSortOrder.NEWEST) }
     var showSortMenu by remember { mutableStateOf(false) }
     var pendingDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var pendingRefreshItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var pendingInspectItem by remember { mutableStateOf<DownloadItem?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -287,6 +299,22 @@ fun DownloadsHomeScreen(
                 pendingDeleteItem = null
             },
             onDismiss = { pendingDeleteItem = null }
+        )
+    }
+
+    pendingRefreshItem?.let { item ->
+        RefreshLinkDialog(
+            item = item,
+            onDismiss = { pendingRefreshItem = null },
+            onSubmitNewUrl = { freshUrl -> onRefreshLink(item.id, freshUrl) }
+        )
+    }
+
+    pendingInspectItem?.let { item ->
+        ArchiveInspectorDialog(
+            item = item,
+            safTreeUri = safTreeUri,
+            onDismiss = { pendingInspectItem = null }
         )
     }
 
@@ -532,6 +560,18 @@ fun DownloadsHomeScreen(
                     onPause = remember(item.id) { { onPause(item.id) } },
                     onResume = remember(item.id) { { onResume(item.id) } },
                     onRedownload = remember(item.id) { { onRedownload(item.id) } },
+                    onOpenFile = remember(item.id, item.finalFileUri, item.displayName, item.contentType) {
+                        {
+                            FileIntentHelper.openDownloadedFile(context, item.finalFileUri, item.displayName, item.contentType)
+                        }
+                    },
+                    onShareFile = remember(item.id, item.finalFileUri, item.displayName, item.contentType) {
+                        {
+                            FileIntentHelper.shareDownloadedFile(context, item.finalFileUri, item.displayName, item.contentType)
+                        }
+                    },
+                    onRequestInspectArchive = remember(item) { { pendingInspectItem = item } },
+                    onRequestRefreshLink = remember(item) { { pendingRefreshItem = item } },
                     onCancel = remember(item.id) { { onCancel(item.id) } },
                     onCopyLink = remember(item.id, item.sourceUrl) {
                         {
@@ -702,6 +742,10 @@ private fun DownloadTransferCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRedownload: () -> Unit,
+    onOpenFile: () -> Unit,
+    onShareFile: () -> Unit,
+    onRequestInspectArchive: () -> Unit,
+    onRequestRefreshLink: () -> Unit,
     onCancel: () -> Unit,
     onCopyLink: () -> Unit,
     onRequestDelete: () -> Unit,
@@ -833,6 +877,20 @@ private fun DownloadTransferCard(
                                 )
                             }
                         }
+                        DownloadStatus.COMPLETED -> {
+                            if (!item.finalFileUri.isNullOrBlank()) {
+                                IconButton(
+                                    onClick = onOpenFile,
+                                    modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                        contentDescription = "Open file",
+                                        tint = FetchbirdTokens.Primary
+                                    )
+                                }
+                            }
+                        }
                         else -> Unit
                     }
 
@@ -862,6 +920,56 @@ private fun DownloadTransferCard(
                                     onClick()
                                 }
                             )
+                            if (item.status == DownloadStatus.COMPLETED && !item.finalFileUri.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Open", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = FetchbirdTokens.Primary)
+                                    },
+                                    onClick = {
+                                        showOverflow = false
+                                        onOpenFile()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Share, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant)
+                                    },
+                                    onClick = {
+                                        showOverflow = false
+                                        onShareFile()
+                                    }
+                                )
+                                if (ArchiveInspector.isInspectableArchive(item.displayName)) {
+                                    DropdownMenuItem(
+                                        text = { Text("Inspect archive", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.FolderZip, contentDescription = null, tint = FetchbirdTokens.Primary)
+                                        },
+                                        onClick = {
+                                            showOverflow = false
+                                            onRequestInspectArchive()
+                                        }
+                                    )
+                                }
+                            }
+                            if (item.status == DownloadStatus.PAUSED ||
+                                item.status == DownloadStatus.FAILED ||
+                                item.status == DownloadStatus.RETRY_WAIT ||
+                                item.status == DownloadStatus.CANCELED
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Refresh link", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Link, contentDescription = null, tint = FetchbirdTokens.Primary)
+                                    },
+                                    onClick = {
+                                        showOverflow = false
+                                        onRequestRefreshLink()
+                                    }
+                                )
+                            }
                             if (item.status == DownloadStatus.COMPLETED || item.status == DownloadStatus.CANCELED) {
                                 DropdownMenuItem(
                                     text = { Text("Redownload", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },

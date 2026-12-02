@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.fetchbird.android.FetchBirdApp
 import org.fetchbird.android.domain.model.DownloadStatus
+import org.fetchbird.android.widget.FetchBirdWidgetProvider
 
 class DownloadForegroundService : Service() {
 
@@ -79,6 +80,8 @@ class DownloadForegroundService : Service() {
                         it.status == DownloadStatus.COMMITTING
                 }
                 if (active.isEmpty()) {
+                    FetchBirdWidgetProvider.requestUpdate(applicationContext, force = true)
+                    FetchBirdTileService.requestListeningState(applicationContext)
                     ServiceCompat.stopForeground(this@DownloadForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
@@ -104,6 +107,10 @@ class DownloadForegroundService : Service() {
                             aggregateSpeedBps = aggSpeed
                         )
                     )
+                    FetchBirdWidgetProvider.requestUpdate(applicationContext, force = countChanged)
+                    if (countChanged) {
+                        FetchBirdTileService.requestListeningState(applicationContext)
+                    }
                 }
             }
         }

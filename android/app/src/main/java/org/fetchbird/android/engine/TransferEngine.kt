@@ -32,9 +32,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.fetchbird.android.core.security.AuthVault
+import org.fetchbird.android.core.security.CookieExportManager
 import org.fetchbird.android.core.security.DiagnosticsRedactor
 import org.fetchbird.android.core.security.ScopedCookie
 import org.fetchbird.android.core.security.ScopedCookieStore
+import org.fetchbird.android.data.backup.BackupManager
 import org.fetchbird.android.data.local.AppDatabase
 import org.fetchbird.android.data.local.AuthCredentialEntity
 import org.fetchbird.android.data.local.DownloadEntity
@@ -46,6 +48,8 @@ import org.fetchbird.android.domain.model.CustomHeaderEntry
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.domain.model.EventLevel
+import org.fetchbird.android.domain.model.PlaylistEntry
+import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.model.SegmentState
 import org.fetchbird.android.domain.model.SniffedMediaItem
@@ -55,9 +59,12 @@ import org.fetchbird.android.network.NetworkConnectivityMonitor
 import org.fetchbird.android.service.DownloadForegroundService
 import org.fetchbird.android.service.DownloadJobScheduler
 import org.fetchbird.android.service.DownloadNotificationManager
+import org.fetchbird.android.service.FetchBirdTileService
+import org.fetchbird.android.storage.ArchiveInspector
 import org.fetchbird.android.storage.saf.SafCommitAdapter
 import org.fetchbird.android.storage.saf.SafCommitResult
 import org.fetchbird.android.storage.saf.SafManager
+import org.fetchbird.android.widget.FetchBirdWidgetProvider
 import uniffi.fetchbird.checkStorageCapacity
 import uniffi.fetchbird.getEngineVersion
 import java.io.BufferedInputStream
@@ -137,6 +144,7 @@ class TransferEngine(
     private val probeCache = ConcurrentHashMap<String, CachedProbe>()
     private val inFlightProbes = ConcurrentHashMap<String, Deferred<Result<ProbeMetadata>>>()
     private val socialExtractor = SocialMediaExtractor(context)
+    private val torrentEngine = TorrentEngine(context)
     private val liveTelemetry = MutableStateFlow<Map<String, LiveTaskTelemetry>>(emptyMap())
     private val _aggregateSpeedHistory = MutableStateFlow<List<Long>>(List(12) { 0L })
     val aggregateSpeedHistory: StateFlow<List<Long>> = _aggregateSpeedHistory.asStateFlow()
@@ -236,7 +244,10 @@ class TransferEngine(
                     val socialBytes = if (SocialUrlClassifier.isSocialTask(item.sourceUrl, item.contentType, item.credentialRef)) {
                         socialExtractor.getWorkDirBytes(File(stagingDir, "yt_${item.id}"))
                     } else 0L
-                    val committed = maxOf(segmentCommitted, socialBytes, item.downloadedBytes)
+                    val torrentBytes = if (TorrentUrlClassifier.isTorrentTask(item.sourceUrl, item.contentType, item.credentialRef)) {
+                        torrentEngine.getWorkDirBytes(File(stagingDir, "bt_${item.id}"))
+                    } else 0L
+                    val committed = maxOf(segmentCommitted, socialBytes, torrentBytes, item.downloadedBytes)
                     if (committed > item.downloadedBytes) {
                         downloadDao.updateProgress(item.id, committed, item.expectedBytes)
                     }
@@ -297,10 +308,110 @@ class TransferEngine(
         }
     }
 
-    suspend fun probeUrl(rawUrl: String, overrideHeaders: Map<String, String> = emptyMap()): Result<ProbeMetadata> {
+    suspend fun probePlaylist(rawUrl: String): Result<PlaylistProbeResult> = withContext(Dispatchers.IO) {
         val trimmed = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()
+        runCatching {
+            socialExtractor.extractPlaylist(
+                url = trimmed,
+                proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
+                cookiesFile = CookieExportManager.getCookiesFile(context)
+            )
+        }
+    }
+
+    suspend fun enqueuePlaylistEntries(
+        playlistTitle: String,
+        entries: List<PlaylistEntry>,
+        formatId: String = "best_hd",
+        saveInSubfolder: Boolean = true,
+        workerCount: Int = settings.state.value.defaultThreadsPerTask,
+        wifiOnly: Boolean = settings.state.value.wifiOnlyLargeFiles,
+        startImmediately: Boolean = true
+    ): List<DownloadItem> = withContext(Dispatchers.IO) {
+        val subfolderName = if (saveInSubfolder) {
+            FormatUtils.sanitizeFilename(playlistTitle).takeIf { it.isNotBlank() } ?: "Playlist"
+        } else null
+        val formatOption = SocialUrlClassifier.resolveFormatOption(formatId)
+        val created = ArrayList<DownloadItem>(entries.size)
+        for (entry in entries) {
+            val baseName = FormatUtils.sanitizeFilename(entry.title).substringBeforeLast('.').ifBlank { "media" }
+            val probe = ProbeMetadata(
+                url = entry.url,
+                finalUrl = entry.url,
+                statusCode = 200,
+                rttMs = 0L,
+                contentLength = null,
+                supportsRange = false,
+                etag = null,
+                lastModified = null,
+                contentType = "social/${SocialUrlClassifier.detectPlatformLabel(entry.url).lowercase()}",
+                suggestedFilename = "$baseName.${formatOption.ext}",
+                isTls = entry.url.startsWith("https://", true),
+                isSocialMedia = true,
+                socialPlatform = SocialUrlClassifier.detectPlatformLabel(entry.url),
+                durationSeconds = entry.durationSeconds,
+                selectedFormatId = formatOption.id,
+                formatOptions = listOf(formatOption)
+            )
+            created.add(
+                enqueueDownload(
+                    url = entry.url,
+                    customName = "$baseName.${formatOption.ext}",
+                    workerCount = workerCount,
+                    wifiOnly = wifiOnly,
+                    startImmediately = startImmediately,
+                    probed = probe,
+                    subfolder = subfolderName
+                )
+            )
+        }
+        created
+    }
+
+    suspend fun probeUrl(rawUrl: String, overrideHeaders: Map<String, String> = emptyMap()): Result<ProbeMetadata> {
+        val trimmedRaw = rawUrl.trim()
+        if (TorrentUrlClassifier.isMagnetUri(trimmedRaw)) {
+            val cleanMagnet = FormatUtils.extractFirstDownloadableUrl(trimmedRaw) ?: trimmedRaw
+            return Result.success(
+                ProbeMetadata(
+                    url = cleanMagnet,
+                    finalUrl = cleanMagnet,
+                    statusCode = 200,
+                    rttMs = 1L,
+                    contentLength = null,
+                    supportsRange = true,
+                    etag = null,
+                    lastModified = null,
+                    contentType = TorrentUrlClassifier.TORRENT_MIME_TYPE,
+                    suggestedFilename = TorrentUrlClassifier.extractDisplayNameFromMagnet(cleanMagnet),
+                    isTls = false
+                )
+            )
+        }
+        if (TorrentUrlClassifier.isTorrentUrl(trimmedRaw) && !trimmedRaw.startsWith("http", ignoreCase = true)) {
+            val suggested = runCatching {
+                val decoded = android.net.Uri.parse(trimmedRaw).lastPathSegment?.substringAfterLast('/')
+                decoded?.takeIf { it.isNotBlank() }?.let(FormatUtils::sanitizeFilename)
+            }.getOrNull() ?: "download.torrent"
+            return Result.success(
+                ProbeMetadata(
+                    url = trimmedRaw,
+                    finalUrl = trimmedRaw,
+                    statusCode = 200,
+                    rttMs = 1L,
+                    contentLength = null,
+                    supportsRange = true,
+                    etag = null,
+                    lastModified = null,
+                    contentType = TorrentUrlClassifier.TORRENT_MIME_TYPE,
+                    suggestedFilename = suggested,
+                    isTls = false
+                )
+            )
+        }
+        val trimmed = FormatUtils.extractFirstHttpUrl(rawUrl) ?: trimmedRaw
         if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
-            return Result.failure(IllegalArgumentException("Only HTTP/HTTPS URLs are supported"))
+            return Result.failure(IllegalArgumentException("Only HTTP/HTTPS, magnet, or .torrent links are supported"))
         }
 
         if (overrideHeaders.isEmpty()) {
@@ -339,7 +450,11 @@ class TransferEngine(
         withContext(Dispatchers.IO) {
             runCatching {
                 if (SocialUrlClassifier.isSocialMediaUrl(trimmed)) {
-                    return@runCatching socialExtractor.extractMetadata(trimmed)
+                    return@runCatching socialExtractor.extractMetadata(
+                        url = trimmed,
+                        proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
+                        cookiesFile = CookieExportManager.getCookiesFile(context)
+                    )
                 }
                 val startNs = System.nanoTime()
                 val reqHeaders = buildHeadersForUrl(trimmed, overrideHeaders)
@@ -382,7 +497,13 @@ class TransferEngine(
 
                 // Fallback to universal yt-dlp extractor if URL returned an HTML webpage instead of a direct media binary
                 if (status in 200..299 && contentType?.contains("text/html", ignoreCase = true) == true) {
-                    val extracted = runCatching { socialExtractor.extractMetadata(finalUrl) }.getOrNull()
+                    val extracted = runCatching {
+                        socialExtractor.extractMetadata(
+                            url = finalUrl,
+                            proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
+                            cookiesFile = CookieExportManager.getCookiesFile(context)
+                        )
+                    }.getOrNull()
                     if (extracted != null) {
                         return@runCatching extracted
                     }
@@ -424,16 +545,25 @@ class TransferEngine(
         wifiOnly: Boolean = false,
         priority: Int = 1,
         startImmediately: Boolean = true,
-        probed: ProbeMetadata? = null
+        probed: ProbeMetadata? = null,
+        clipStart: String? = null,
+        clipEnd: String? = null,
+        subfolder: String? = null
     ): DownloadItem = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        val cleanSourceUrl = (FormatUtils.extractFirstDownloadableUrl(url) ?: url).trim()
+        val isTorrent = TorrentUrlClassifier.isTorrentTask(cleanSourceUrl, probed?.contentType, null)
         val displayName = customName?.trim()?.takeIf { it.isNotEmpty() }?.let(FormatUtils::sanitizeFilename)
             ?: probed?.suggestedFilename
-            ?: FormatUtils.extractFilenameFromUrl(url)
+            ?: if (TorrentUrlClassifier.isMagnetUri(cleanSourceUrl)) {
+                TorrentUrlClassifier.extractDisplayNameFromMagnet(cleanSourceUrl)
+            } else {
+                FormatUtils.extractFilenameFromUrl(cleanSourceUrl)
+            }
         val effectiveDest = destinationTreeUri ?: settings.state.value.defaultSafTreeUri
 
-        val isSocial = probed?.isSocialMedia == true || SocialUrlClassifier.isSocialMediaUrl(url)
+        val isSocial = !isTorrent && (probed?.isSocialMedia == true || SocialUrlClassifier.isSocialMediaUrl(cleanSourceUrl))
         val formatOption = if (isSocial) SocialUrlClassifier.resolveFormatOption(probed?.selectedFormatId) else null
         val normalizedName = if (formatOption != null) {
             val base = displayName.substringBeforeLast('.').ifBlank { displayName }
@@ -443,25 +573,43 @@ class TransferEngine(
             displayName
         }
 
+        val encodedCredRef = when {
+            isTorrent -> TorrentUrlClassifier.TORRENT_CREDENTIAL_REF
+            isSocial -> SocialUrlClassifier.encodeTaskOptions(
+                SocialTaskOptions(
+                    formatId = probed?.selectedFormatId ?: "best_hd",
+                    clipStart = clipStart,
+                    clipEnd = clipEnd,
+                    subfolder = subfolder
+                )
+            )
+            else -> null
+        }
+
         val entity = DownloadEntity(
             id = id,
-            sourceUrl = (FormatUtils.extractFirstHttpUrl(url) ?: url).trim(),
+            sourceUrl = cleanSourceUrl,
             displayName = normalizedName,
             state = if (startImmediately) DownloadStatus.PROBING.name else DownloadStatus.QUEUED.name,
             expectedBytes = probed?.contentLength,
             downloadedBytes = 0L,
             etag = probed?.etag,
             lastModified = probed?.lastModified,
-            contentType = probed?.contentType ?: if (isSocial) "social/${SocialUrlClassifier.detectPlatformLabel(url).lowercase()}" else null,
+            contentType = when {
+                isTorrent -> TorrentUrlClassifier.TORRENT_MIME_TYPE
+                probed?.contentType != null -> probed.contentType
+                isSocial -> "social/${SocialUrlClassifier.detectPlatformLabel(cleanSourceUrl).lowercase()}"
+                else -> null
+            },
             destinationUri = effectiveDest,
             stagingKey = "$id.fbstaging",
             checksumAlgorithm = checksumExpected?.takeIf { it.isNotBlank() }?.let { checksumAlgorithm },
             checksumExpected = checksumExpected?.trim()?.takeIf { it.isNotBlank() },
             priority = priority,
             workerCount = workerCount.coerceIn(1, 32),
-            supportsRange = probed?.supportsRange ?: false,
+            supportsRange = probed?.supportsRange ?: isTorrent,
             wifiOnly = wifiOnly,
-            credentialRef = if (isSocial) SocialUrlClassifier.encodeCredentialRef(probed?.selectedFormatId ?: "best_hd") else null,
+            credentialRef = encodedCredRef,
             createdAt = now,
             updatedAt = now
         )
@@ -546,12 +694,14 @@ class TransferEngine(
         cancelFlags[downloadId]?.set(true)
         abortActiveConnections(downloadId)
         socialExtractor.cancelProcess(downloadId)
+        torrentEngine.cancelProcess(downloadId)
         activeJobs[downloadId]?.cancel()
         activeJobs.remove(downloadId)
         scope.launch {
             val entity = downloadDao.getById(downloadId) ?: return@launch
             File(stagingDir, entity.stagingKey).delete()
             File(stagingDir, "yt_$downloadId").deleteRecursively()
+            File(stagingDir, "bt_$downloadId").deleteRecursively()
             segmentDao.deleteForDownload(downloadId)
             probeCache.remove(entity.sourceUrl)
             socialExtractor.invalidateCache(entity.sourceUrl)
@@ -609,14 +759,17 @@ class TransferEngine(
         cancelFlags[downloadId]?.set(true)
         abortActiveConnections(downloadId)
         socialExtractor.cancelProcess(downloadId)
+        torrentEngine.cancelProcess(downloadId)
         DownloadJobScheduler.cancelDownloadJob(context, downloadId)
         scope.launch {
             val current = downloadDao.getById(downloadId) ?: return@launch
             if (current.state != DownloadStatus.COMPLETED.name && current.state != DownloadStatus.CANCELED.name) {
-                val diskBytes = if (SocialUrlClassifier.isSocialTask(current.sourceUrl, current.contentType, current.credentialRef)) {
-                    socialExtractor.getWorkDirBytes(File(stagingDir, "yt_$downloadId")).coerceAtLeast(current.downloadedBytes)
-                } else {
-                    current.downloadedBytes
+                val diskBytes = when {
+                    TorrentUrlClassifier.isTorrentTask(current.sourceUrl, current.contentType, current.credentialRef) ->
+                        torrentEngine.getWorkDirBytes(File(stagingDir, "bt_$downloadId")).coerceAtLeast(current.downloadedBytes)
+                    SocialUrlClassifier.isSocialTask(current.sourceUrl, current.contentType, current.credentialRef) ->
+                        socialExtractor.getWorkDirBytes(File(stagingDir, "yt_$downloadId")).coerceAtLeast(current.downloadedBytes)
+                    else -> current.downloadedBytes
                 }
                 if (diskBytes > current.downloadedBytes) {
                     downloadDao.updateProgress(downloadId, diskBytes, current.expectedBytes)
@@ -641,11 +794,30 @@ class TransferEngine(
             flag.set(true)
             abortActiveConnections(id)
             socialExtractor.cancelProcess(id)
+            torrentEngine.cancelProcess(id)
         }
         scope.launch {
             downloadDao.pauseAllActive()
             liveTelemetry.value = emptyMap()
             logEvent("system", "queue", EventLevel.INFO, "Rust Engine", "QUEUE_PAUSED_ALL", "Paused all active workers.")
+            FetchBirdWidgetProvider.requestUpdate(context, force = true)
+            FetchBirdTileService.requestListeningState(context)
+        }
+    }
+
+    fun resumeAllPaused() {
+        scope.launch {
+            val all = downloadDao.getAllDownloadsOnce()
+            val targets = all.filter {
+                it.state == DownloadStatus.PAUSED.name ||
+                    it.state == DownloadStatus.QUEUED.name ||
+                    it.state == DownloadStatus.RETRY_WAIT.name
+            }
+            for (item in targets) {
+                startDownload(item.id)
+            }
+            FetchBirdWidgetProvider.requestUpdate(context, force = true)
+            FetchBirdTileService.requestListeningState(context)
         }
     }
 
@@ -658,6 +830,7 @@ class TransferEngine(
     fun cancelDownload(downloadId: String, deletePartial: Boolean = false) {
         cancelFlags[downloadId]?.set(true)
         socialExtractor.cancelProcess(downloadId)
+        torrentEngine.cancelProcess(downloadId)
         activeJobs[downloadId]?.cancel()
         activeJobs.remove(downloadId)
         scope.launch {
@@ -667,6 +840,7 @@ class TransferEngine(
             if (deletePartial && current != null) {
                 File(stagingDir, current.stagingKey).delete()
                 File(stagingDir, "yt_$downloadId").deleteRecursively()
+                File(stagingDir, "bt_$downloadId").deleteRecursively()
                 segmentDao.deleteForDownload(downloadId)
             }
             logEvent(
@@ -684,6 +858,7 @@ class TransferEngine(
     fun deleteDownload(downloadId: String, deleteFile: Boolean = true) {
         cancelFlags[downloadId]?.set(true)
         socialExtractor.cancelProcess(downloadId)
+        torrentEngine.cancelProcess(downloadId)
         activeJobs[downloadId]?.cancel()
         activeJobs.remove(downloadId)
         scope.launch {
@@ -691,6 +866,7 @@ class TransferEngine(
             if (current != null) {
                 File(stagingDir, current.stagingKey).delete()
                 File(stagingDir, "yt_$downloadId").deleteRecursively()
+                File(stagingDir, "bt_$downloadId").deleteRecursively()
                 if (deleteFile) {
                     current.finalFileUri?.let { uriStr ->
                         runCatching {
@@ -719,6 +895,7 @@ class TransferEngine(
         ids.forEach { downloadId ->
             cancelFlags[downloadId]?.set(true)
             socialExtractor.cancelProcess(downloadId)
+            torrentEngine.cancelProcess(downloadId)
             activeJobs[downloadId]?.cancel()
             activeJobs.remove(downloadId)
         }
@@ -728,6 +905,7 @@ class TransferEngine(
                 if (current != null) {
                     File(stagingDir, current.stagingKey).delete()
                     File(stagingDir, "yt_$downloadId").deleteRecursively()
+                    File(stagingDir, "bt_$downloadId").deleteRecursively()
                     if (deleteFile) {
                         current.finalFileUri?.let { uriStr ->
                             runCatching {
@@ -765,15 +943,52 @@ class TransferEngine(
 
     fun updateUrlAndResume(downloadId: String, newUrl: String) {
         scope.launch {
-            val current = downloadDao.getById(downloadId) ?: return@launch
+            refreshDownloadUrl(downloadId, newUrl)
+        }
+    }
+
+    suspend fun refreshDownloadUrl(downloadId: String, newUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanNewUrl = FormatUtils.extractFirstDownloadableUrl(newUrl) ?: newUrl.trim()
+            val isValid = cleanNewUrl.startsWith("http://", ignoreCase = true) ||
+                cleanNewUrl.startsWith("https://", ignoreCase = true) ||
+                TorrentUrlClassifier.isMagnetUri(cleanNewUrl)
+            if (!isValid) {
+                throw IllegalArgumentException("Enter a valid HTTP/HTTPS or magnet link")
+            }
+            val current = downloadDao.getById(downloadId) ?: throw IllegalStateException("Download not found")
+            val oldUrl = current.sourceUrl
+
+            cancelFlags[downloadId]?.set(true)
+            abortActiveConnections(downloadId)
+            socialExtractor.cancelProcess(downloadId)
+            torrentEngine.cancelProcess(downloadId)
+            activeJobs[downloadId]?.cancel()
+            activeJobs.remove(downloadId)
+
+            probeCache.remove(oldUrl)
+            probeCache.remove(cleanNewUrl)
+            socialExtractor.invalidateCache(oldUrl)
+            socialExtractor.invalidateCache(cleanNewUrl)
+
             downloadDao.insertOrUpdate(
                 current.copy(
-                    sourceUrl = newUrl.trim(),
+                    sourceUrl = cleanNewUrl,
                     state = DownloadStatus.PROBING.name,
+                    etag = null,
+                    lastModified = null,
                     errorCode = null,
                     errorMessage = null,
                     updatedAt = System.currentTimeMillis()
                 )
+            )
+            logEvent(
+                downloadId = downloadId,
+                taskLabel = current.displayName,
+                level = EventLevel.INFO,
+                domain = "HTTP/TLS",
+                eventType = "LINK_REFRESHED",
+                message = "Refreshed expired source URL for '${current.displayName}' and resuming from staged progress (${FormatUtils.formatBytes(current.downloadedBytes)})."
             )
             startDownload(downloadId)
         }
@@ -818,6 +1033,11 @@ class TransferEngine(
                 downloadDao.updateState(downloadId, DownloadStatus.PAUSED.name)
                 logEvent(downloadId, entity.displayName, EventLevel.WARN, "JobScheduler UIDT", "WAIT_WIFI", "Paused on metered cellular connection; scheduling UIDT Wi-Fi job.")
                 DownloadJobScheduler.scheduleDownloadJob(context, downloadId, requiresUnmeteredNetwork = true)
+                return
+            }
+
+            if (TorrentUrlClassifier.isTorrentTask(entity.sourceUrl, entity.contentType, entity.credentialRef)) {
+                executeTorrentLifecycle(entity, cancelFlag)
                 return
             }
 
@@ -1379,6 +1599,7 @@ class TransferEngine(
         meta: ProbeMetadata,
         cancelFlag: AtomicBoolean
     ) {
+        val taskOpts = SocialUrlClassifier.decodeTaskOptions(entity.credentialRef)
         val formatOption = SocialUrlClassifier.resolveFormatOption(entity.credentialRef)
         val hasGenericName = entity.displayName.isBlank() ||
             entity.displayName.startsWith("download_") ||
@@ -1395,7 +1616,7 @@ class TransferEngine(
             displayName = normalizedName,
             expectedBytes = expectedSize,
             contentType = if (formatOption.isAudioOnly) "audio/mp4" else "video/mp4",
-            credentialRef = entity.credentialRef ?: SocialUrlClassifier.encodeCredentialRef(formatOption.id),
+            credentialRef = entity.credentialRef ?: SocialUrlClassifier.encodeTaskOptions(taskOpts),
             state = DownloadStatus.RUNNING.name,
             errorCode = null,
             errorMessage = null,
@@ -1416,6 +1637,7 @@ class TransferEngine(
         var peak = 0L
         var resolvedTotal = expectedSize
         val history = ArrayDeque<Long>(60)
+        val currentSettings = settings.state.value
 
         val produced = try {
             socialExtractor.downloadMedia(
@@ -1423,8 +1645,14 @@ class TransferEngine(
                 url = updatedEntity.sourceUrl,
                 formatOption = formatOption,
                 workDir = workDir,
-                speedLimitBytesPerSec = settings.state.value.speedLimitBytesPerSec,
+                speedLimitBytesPerSec = currentSettings.speedLimitBytesPerSec,
                 workerCount = updatedEntity.workerCount.coerceIn(1, 16),
+                taskOptions = taskOpts,
+                embedMetadata = currentSettings.embedMediaMetadata,
+                embedSubtitles = currentSettings.embedSubtitles,
+                sponsorBlockEnabled = currentSettings.sponsorBlockEnabled,
+                proxyUrl = currentSettings.proxyConfig.toProxyUrl(),
+                cookiesFile = CookieExportManager.getCookiesFile(context),
                 isCancelled = { cancelFlag.get() }
             ) { pct, bytesWritten, totalBytesHint, speedBps, etaSec ->
                 if (cancelFlag.get()) return@downloadMedia
@@ -1515,17 +1743,180 @@ class TransferEngine(
                 contentType = finalMime,
                 checksumComputed = computedDigest
             ),
-            stagingFile
+            stagingFile,
+            explicitSubfolder = taskOpts.subfolder
         )
     }
 
-    private suspend fun commitStagedToDestination(entity: DownloadEntity, stagingFile: File) {
+    private suspend fun executeTorrentLifecycle(
+        entity: DownloadEntity,
+        cancelFlag: AtomicBoolean
+    ) {
+        val currentSettings = settings.state.value
+        val updatedEntity = entity.copy(
+            contentType = TorrentUrlClassifier.TORRENT_MIME_TYPE,
+            credentialRef = TorrentUrlClassifier.TORRENT_CREDENTIAL_REF,
+            state = DownloadStatus.RUNNING.name,
+            errorCode = null,
+            errorMessage = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        downloadDao.insertOrUpdate(updatedEntity)
+        logEvent(
+            downloadId = updatedEntity.id,
+            taskLabel = updatedEntity.displayName,
+            level = EventLevel.INFO,
+            domain = "Torrent Engine",
+            eventType = "TORRENT_START",
+            message = "Starting aria2c BitTorrent transfer for '${updatedEntity.displayName}'."
+        )
+
+        val workDir = File(stagingDir, "bt_${updatedEntity.id}")
+        val stagingFile = File(stagingDir, updatedEntity.stagingKey)
+        var peak = 0L
+        var resolvedTotal = updatedEntity.expectedBytes
+        val history = ArrayDeque<Long>(60)
+
+        val outputs = try {
+            torrentEngine.downloadTorrent(
+                downloadId = updatedEntity.id,
+                sourceUrlOrUri = updatedEntity.sourceUrl,
+                workDir = workDir,
+                speedLimitBytesPerSec = currentSettings.speedLimitBytesPerSec,
+                proxyUrl = currentSettings.proxyConfig.toProxyUrl(),
+                isCancelled = { cancelFlag.get() }
+            ) { downloadedBytes, totalBytesHint, speedBps, etaSec, peers ->
+                if (cancelFlag.get()) return@downloadTorrent
+                if (speedBps > peak) peak = speedBps
+                if (history.size >= 60) history.removeFirst()
+                history.addLast(speedBps)
+                if (totalBytesHint != null && totalBytesHint > 0L) {
+                    resolvedTotal = totalBytesHint.coerceAtLeast(downloadedBytes)
+                }
+                val eta = TransferResumePlanner.computeEtaSeconds(
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = resolvedTotal,
+                    recentSpeedsBps = history,
+                    fallbackEtaSec = etaSec
+                )
+                updateTaskTelemetry(
+                    updatedEntity.id,
+                    LiveTaskTelemetry(
+                        speedBytesPerSec = speedBps,
+                        peakSpeedBytesPerSec = peak,
+                        etaSeconds = eta,
+                        speedHistory = history.toList(),
+                        workerSpeeds = mapOf(0 to speedBps)
+                    )
+                )
+                downloadDao.updateProgress(updatedEntity.id, downloadedBytes, resolvedTotal)
+            }
+        } catch (t: Throwable) {
+            if (cancelFlag.get()) {
+                withContext(NonCancellable) {
+                    val partialBytes = torrentEngine.getWorkDirBytes(workDir)
+                    downloadDao.updateProgress(updatedEntity.id, partialBytes, resolvedTotal)
+                    downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
+                }
+                return
+            }
+            throw t
+        }
+
+        if (cancelFlag.get()) {
+            withContext(NonCancellable) {
+                downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
+            }
+            return
+        }
+
+        if (outputs.size == 1) {
+            val single = outputs.first()
+            if (stagingFile.exists()) stagingFile.delete()
+            if (!single.renameTo(stagingFile)) {
+                single.copyTo(stagingFile, overwrite = true)
+            }
+            val finalName = FormatUtils.sanitizeFilename(single.name.ifBlank { updatedEntity.displayName })
+            val finalMime = SafManager.resolveMimeType(finalName, null)
+            workDir.deleteRecursively()
+            val finalSize = stagingFile.length().coerceAtLeast(1L)
+            downloadDao.updateState(updatedEntity.id, DownloadStatus.VERIFYING.name)
+            val digest = computeFileDigest(stagingFile, updatedEntity.checksumAlgorithm ?: "SHA-256")
+            val latest = downloadDao.getById(updatedEntity.id) ?: updatedEntity
+            commitStagedToDestination(
+                latest.copy(
+                    displayName = finalName,
+                    contentType = finalMime,
+                    expectedBytes = finalSize,
+                    downloadedBytes = finalSize,
+                    checksumComputed = digest
+                ),
+                stagingFile
+            )
+            return
+        }
+
+        // Multi-file torrent: commit each payload into a dedicated folder inside Download/FetchBird or SAF tree
+        downloadDao.updateState(updatedEntity.id, DownloadStatus.COMMITTING.name)
+        val rootFolder = FormatUtils.sanitizeFilename(
+            updatedEntity.displayName.substringBeforeLast('.').ifBlank { "torrent_${updatedEntity.id.take(6)}" }
+        )
+        val treeUriStr = updatedEntity.destinationUri ?: currentSettings.defaultSafTreeUri
+        val treeUri = treeUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?.takeIf { SafManager.isPermissionGranted(context, it) }
+
+        var totalCommitted = 0L
+        var firstUri: String? = null
+        for (file in outputs) {
+            val rel = file.relativeToOrSelf(workDir).invariantSeparatorsPath
+            val parentRel = rel.substringBeforeLast('/', "")
+            val sub = if (parentRel.isBlank()) rootFolder else "$rootFolder/$parentRel"
+            val leafName = FormatUtils.sanitizeFilename(file.name)
+            val mime = SafManager.resolveMimeType(leafName, null)
+            val targetUri = if (treeUri != null) {
+                val safeName = FormatUtils.nextAutoRenameFilename(
+                    leafName,
+                    SafManager.listExistingNames(context, treeUri, sub)
+                )
+                SafManager.createTargetFile(context, treeUri, safeName, mime, sub)
+            } else {
+                SafManager.ensurePublicFetchBirdDirectory(context, sub)
+                SafManager.createPublicDownloadEntry(context, leafName, mime, sub)
+            }
+            if (targetUri != null) {
+                when (val res = SafCommitAdapter.commitStagedFile(context, file, targetUri, file.length())) {
+                    is SafCommitResult.Success -> {
+                        if (treeUri == null) SafManager.finalizePublicDownloadEntry(context, targetUri)
+                        if (firstUri == null) firstUri = targetUri.toString()
+                        totalCommitted += res.bytesCommitted
+                    }
+                    else -> {
+                        SafManager.deleteDocument(context, targetUri)
+                    }
+                }
+            }
+        }
+        workDir.deleteRecursively()
+        finalizeCompletion(updatedEntity, "$rootFolder (${outputs.size} files)", firstUri, totalCommitted)
+    }
+
+    private suspend fun commitStagedToDestination(
+        entity: DownloadEntity,
+        stagingFile: File,
+        explicitSubfolder: String? = null
+    ) {
         downloadDao.updateState(entity.id, DownloadStatus.COMMITTING.name)
+        val mime = SafManager.resolveMimeType(entity.displayName, entity.contentType)
+        val targetSubfolder = explicitSubfolder ?: if (settings.state.value.autoCategorizeByType) {
+            SafManager.resolveCategorySubfolder(entity.displayName, mime)
+        } else {
+            null
+        }
         val treeUriStr = entity.destinationUri ?: settings.state.value.defaultSafTreeUri
         if (!treeUriStr.isNullOrBlank()) {
             val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull()
             if (treeUri != null && SafManager.isPermissionGranted(context, treeUri)) {
-                val existing = SafManager.findExistingFile(context, treeUri, entity.displayName)
+                val existing = SafManager.findExistingFile(context, treeUri, entity.displayName, targetSubfolder)
                 if (existing != null) {
                     downloadDao.insertOrUpdate(
                         entity.copy(
@@ -1537,12 +1928,12 @@ class TransferEngine(
                     logEvent(entity.id, entity.displayName, EventLevel.WARN, "SAF/Storage", "SAF_DEST_CONFLICT", "Destination collision for '${entity.displayName}'. Waiting for conflict policy resolution.")
                     return
                 }
-                commitToSafTree(entity, stagingFile, treeUri, entity.displayName)
+                commitToSafTree(entity, stagingFile, treeUri, entity.displayName, targetSubfolder)
                 return
             }
         }
 
-        if (commitToPublicDownloads(entity, stagingFile)) {
+        if (commitToPublicDownloads(entity, stagingFile, targetSubfolder)) {
             return
         }
 
@@ -1554,17 +1945,21 @@ class TransferEngine(
         finalizeCompletion(entity, destFile.name, fileUri, destFile.length())
     }
 
-    private suspend fun commitToPublicDownloads(entity: DownloadEntity, stagingFile: File): Boolean {
-        SafManager.ensurePublicFetchBirdDirectory(context)
+    private suspend fun commitToPublicDownloads(
+        entity: DownloadEntity,
+        stagingFile: File,
+        subfolder: String? = null
+    ): Boolean {
+        SafManager.ensurePublicFetchBirdDirectory(context, subfolder)
         val mime = SafManager.resolveMimeType(entity.displayName, entity.contentType)
-        val mediaUri = SafManager.createPublicDownloadEntry(context, entity.displayName, mime) ?: return false
+        val mediaUri = SafManager.createPublicDownloadEntry(context, entity.displayName, mime, subfolder) ?: return false
         when (val result = SafCommitAdapter.commitStagedFile(context, stagingFile, mediaUri, stagingFile.length())) {
             is SafCommitResult.Success -> {
                 val resolvedName = SafManager.finalizePublicDownloadEntry(context, mediaUri) ?: entity.displayName
                 if (settings.state.value.autoGenerateSha256Manifest) {
                     runCatching {
                         val digest = entity.checksumComputed ?: computeFileDigest(stagingFile, "SHA-256")
-                        SafManager.createPublicDownloadEntry(context, "$resolvedName.sha256", "text/plain")?.let { sidecarUri ->
+                        SafManager.createPublicDownloadEntry(context, "$resolvedName.sha256", "text/plain", subfolder)?.let { sidecarUri ->
                             try {
                                 context.contentResolver.openOutputStream(sidecarUri)?.use { out ->
                                     out.write("$digest  $resolvedName\n".toByteArray())
@@ -1643,9 +2038,15 @@ class TransferEngine(
         }
     }
 
-    private suspend fun commitToSafTree(entity: DownloadEntity, stagingFile: File, treeUri: Uri, targetName: String) {
+    private suspend fun commitToSafTree(
+        entity: DownloadEntity,
+        stagingFile: File,
+        treeUri: Uri,
+        targetName: String,
+        subfolder: String? = null
+    ) {
         val mime = entity.contentType ?: "application/octet-stream"
-        val targetUri = SafManager.createTargetFile(context, treeUri, targetName, mime)
+        val targetUri = SafManager.createTargetFile(context, treeUri, targetName, mime, subfolder)
         if (targetUri == null) {
             markFailed(entity, "ERR_SAF_CREATE", "Unable to create SAF document '$targetName'. Please re-grant folder access.")
             return
@@ -1654,7 +2055,7 @@ class TransferEngine(
             is SafCommitResult.Success -> {
                 if (settings.state.value.autoGenerateSha256Manifest) {
                     val digest = entity.checksumComputed ?: computeFileDigest(stagingFile, "SHA-256")
-                    SafManager.createTargetFile(context, treeUri, "$targetName.sha256", "text/plain")?.let { sidecarUri ->
+                    SafManager.createTargetFile(context, treeUri, "$targetName.sha256", "text/plain", subfolder)?.let { sidecarUri ->
                         runCatching {
                             context.contentResolver.openOutputStream(sidecarUri)?.use { out ->
                                 out.write("$digest  $targetName\n".toByteArray())
@@ -1691,7 +2092,32 @@ class TransferEngine(
             )
         )
         logEvent(entity.id, finalName, EventLevel.INFO, "SAF/Storage", "SAF_COMMIT_SUCCESS", "Atomic commit completed for '$finalName' (${FormatUtils.formatBytes(bytes)}).")
-        notificationManager.notifyCompleted(entity.id, finalName, bytes)
+        notificationManager.notifyCompleted(entity.id, finalName, bytes, finalUri, latest.contentType)
+        FetchBirdWidgetProvider.requestUpdate(context, force = true)
+        FetchBirdTileService.requestListeningState(context)
+
+        if (settings.state.value.autoExtractArchives &&
+            finalName.endsWith(".zip", ignoreCase = true) &&
+            !finalUri.isNullOrBlank()
+        ) {
+            scope.launch {
+                ArchiveInspector.extractZipToDownloads(
+                    context = context,
+                    uriString = finalUri,
+                    archiveDisplayName = finalName,
+                    safTreeUri = entity.destinationUri ?: settings.state.value.defaultSafTreeUri
+                ).onSuccess { res ->
+                    logEvent(
+                        entity.id,
+                        finalName,
+                        EventLevel.INFO,
+                        "Archive Inspector",
+                        "ARCHIVE_AUTO_EXTRACTED",
+                        "Extracted ${res.extractedCount} files to ${res.targetFolderLabel}."
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun markFailed(
@@ -1714,6 +2140,44 @@ class TransferEngine(
         if (status == DownloadStatus.FAILED) {
             notificationManager.notifyFailed(entity.id, entity.displayName, message)
         }
+        FetchBirdWidgetProvider.requestUpdate(context, force = true)
+        FetchBirdTileService.requestListeningState(context)
+    }
+
+    suspend fun exportBackupToUri(targetUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        val downloads = downloadDao.getAllDownloadsOnce()
+        val json = BackupManager.exportBackupJson(
+            settings = settings.state.value,
+            downloads = downloads,
+            customHeaders = _customHeaders.value
+        )
+        BackupManager.writeBackupToUri(context, targetUri, json).map { downloads.size }
+    }
+
+    suspend fun importBackupFromUri(sourceUri: Uri): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        val raw = BackupManager.readBackupFromUri(context, sourceUri).getOrElse { return@withContext Result.failure(it) }
+        val payload = BackupManager.parseBackupJson(raw, settings.state.value)
+            .getOrElse { return@withContext Result.failure(it) }
+        settings.update { payload.settings }
+        val existingIds = downloadDao.getAllDownloadsOnce().mapTo(HashSet()) { it.id }
+        var restoredDownloads = 0
+        for (item in payload.downloads) {
+            if (item.id !in existingIds) {
+                downloadDao.insertOrUpdate(item)
+                restoredDownloads++
+            }
+        }
+        val mergedHeaders = (_customHeaders.value + payload.customHeaders).distinctBy { it.id }
+        _customHeaders.value = mergedHeaders
+        logEvent(
+            "system",
+            "backup",
+            EventLevel.INFO,
+            "Rust Engine",
+            "BACKUP_RESTORED",
+            "Restored settings, $restoredDownloads new history entries, and ${payload.customHeaders.size} custom headers."
+        )
+        Result.success(restoredDownloads to payload.customHeaders.size)
     }
 
     suspend fun verifyIntegrity(downloadId: String, algorithm: String, expectedHash: String?): Pair<String, Boolean?> =
@@ -1964,11 +2428,15 @@ class TransferEngine(
         var redirects = 0
 
         while (true) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val proxyCfg = settings.state.value.proxyConfig
+            val conn = (URL(currentUrl).openConnection(proxyCfg.toJavaProxy()) as HttpURLConnection).apply {
                 requestMethod = method
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 25_000
+                proxyCfg.toBasicProxyAuthHeader()?.let { authVal ->
+                    setRequestProperty("Proxy-Authorization", authVal)
+                }
                 val sameOrigin = originOf(currentUrl) == startOrigin
                 for ((k, v) in headers) {
                     val isSensitive = k.equals("Authorization", ignoreCase = true) || k.equals("Cookie", ignoreCase = true)

@@ -26,12 +26,12 @@
 Grab the release-signed APK directly from GitHub Releases or track automatic updates with **Obtainium**:
 
 - **Latest Release:** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
-- **Direct APK (`v0.1.4`):** [`FetchBird-v0.1.4.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.4/FetchBird-v0.1.4.apk)
-- **Obtainium Auto-Updates:** Add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
+- **Direct APK (`v0.1.5`):** [`FetchBird-v0.1.5.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.5/FetchBird-v0.1.5.apk)
+- **Obtainium & In-App Updater:** Built-in GitHub Releases checker in Settings or add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
-- **Verify Integrity (SHA-256 for `FetchBird-v0.1.4.apk`):**
+- **Verify Integrity (SHA-256 for `FetchBird-v0.1.5.apk`):**
   ```text
-  2ad88e369047f065ab465a451cbb4b4d83c3293a43e19cf1e4c8fbceb68684f0
+  b84d721c7a8eef5798dfc2019b86efbe23f3b6b99eb666a7c8cd1433e5722444
   ```
 
 ---
@@ -54,11 +54,11 @@ Most mobile download managers trade transparency for ads, opaque closed-source w
 
 ## Key Features
 
-- **Multi-Connection Rust Engine (`uniffi` + JNA)** — Byte-range segmentation (`1–16` parallel connections), crash-safe SQLite WAL & staging recovery, pause/resume, dynamic slow-segment balancing, configurable speed caps, and optional disk preallocation.
-- **Social & Web Media Extraction** — Built-in `youtubedl-android` (`yt-dlp`) + FFmpeg extraction pipeline with one-tap extractor updates in Settings, plus an isolated WebView media sniffer (`BrowserSnifferScreen`) for direct video, audio, and archive links.
-- **Responsive Material 3 UI** — Bundled local **Inter**, **Manrope Bold**, and **JetBrains Mono** typography (OFL), **System / Light / Dark** themes, 4-tab `HorizontalPager` navigation (**Downloads**, **Queue**, **Activity**, **Settings**), slide-up **New download** sheet, clipboard URL detection, Android **Share sheet** overlay (`ShareOverlayActivity`), and long-press multi-select batch delete.
-- **Smart Queue & Network Rules** — Prioritized queue ordering (`1–4` simultaneous transfers), auto-start toggle, Wi-Fi-only gating for large files, cellular and low-battery pause rules, and scheduled downloads.
-- **SAF Integrity, Auth & Diagnostics** — Scoped SAF commit gate, filename conflict resolution, SHA-256 verification (`IntegrityVerificationScreen`), isolated **Saved logins** (`AuthVaultScreen`), per-origin Bearer & custom HTTP headers (`BearerHeadersScreen`), batch URL import (`BatchImportScreen`), and redactable diagnostic logs with ZIP export.
+- **Multi-Connection Rust Engine + `aria2c` Torrents** — Byte-range segmentation (`1–16` parallel connections), crash-safe SQLite WAL & staging recovery, pause/resume, expired link refreshing without losing staged progress, dynamic slow-segment balancing, configurable HTTP/SOCKS5 proxy, speed caps, and BitTorrent/magnet downloads via bundled `libaria2c.so`.
+- **Social Media, Playlists & Clip Trimming** — Built-in `youtubedl-android` (`yt-dlp`) + FFmpeg extraction pipeline with playlist & channel track pickers, `mm:ss` clip trimming, embedded metadata/cover art/subtitles, YouTube SponsorBlock skipping, and one-tap WebView cookie sign-in for private media.
+- **Responsive 120 Hz Material 3 UI & System Integrations** — Bundled local **Inter**, **Manrope Bold**, and **JetBrains Mono** typography (OFL), **System / Light / Dark** themes, 4-tab `HorizontalPager` navigation, Android **Share sheet** overlay, Quick Settings Tile, home screen progress widget, and live notification pause/resume/open/share controls.
+- **Smart Queue, Auto-Categorization & Archive Tools** — Prioritized queue ordering (`1–4` simultaneous transfers), scheduled downloads, optional auto-categorization subfolders (`Video`, `Audio`, `APKs`, `Archives`, `Documents`), built-in ZIP archive inspector & Zip-Slip-safe extractor, and portable JSON settings/history backup & restore.
+- **SAF Integrity, Auth & Diagnostics** — Scoped SAF commit gate, optional `.sha256` sidecar toggle, in-app GitHub Releases updater with SHA-256 verification, conflict resolution, isolated **Saved logins** (`AuthVaultScreen`), origin-scoped Bearer/custom headers, and redactable diagnostic logs.
 - **100% Open Source & Private** — Licensed under Apache-2.0 with zero analytics, zero ads, and reproducible unit tests on both Rust and Android.
 
 ---

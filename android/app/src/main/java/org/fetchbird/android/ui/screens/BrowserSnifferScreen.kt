@@ -7,10 +7,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Radar
@@ -51,6 +56,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,11 +69,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
+import org.fetchbird.android.core.security.CookieExportManager
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.SniffedMediaItem
 import org.fetchbird.android.domain.util.FormatUtils
@@ -100,12 +108,14 @@ fun BrowserSnifferScreen(
     onUpdateSnifferPolicy: (playlists: Boolean, direct: Boolean, stripRef: Boolean) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var addressUrl by remember { mutableStateOf("https://archive.org/") }
     var activePageUrl by remember { mutableStateOf("https://archive.org/") }
     var pageProgress by remember { mutableIntStateOf(100) }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mountWebView by remember { mutableStateOf(false) }
+    var savedCookieCount by remember { mutableIntStateOf(CookieExportManager.getSavedCookieCount(context)) }
 
     LaunchedEffect(Unit) {
         delay(120L)
@@ -118,7 +128,9 @@ fun BrowserSnifferScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { CookieManager.getInstance().removeSessionCookies(null) }
+            if (CookieExportManager.getSavedCookieCount(context) == 0) {
+                runCatching { CookieManager.getInstance().removeSessionCookies(null) }
+            }
         }
     }
 
@@ -333,6 +345,88 @@ fun BrowserSnifferScreen(
                 }
             }
 
+            // Cookie Sign-in Bar for Private Social Downloads
+            item(key = "sniffer_cookies", contentType = "cookies") {
+                FetchBirdCard(contentPadding = PaddingValues(FetchBirdSpacing.Lg)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Key, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
+                                Column {
+                                    Text("Social sign-in cookies", style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                                    Text("Sign in below, then save cookies for private media", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                }
+                            }
+                            StatusIndicator(
+                                text = if (savedCookieCount > 0) "$savedCookieCount saved" else "None",
+                                textColor = if (savedCookieCount > 0) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant,
+                                containerColor = if (savedCookieCount > 0) FetchbirdTokens.StatusSuccess.copy(alpha = 0.14f) else FetchbirdTokens.SurfaceContainer
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)
+                        ) {
+                            CookieExportManager.quickPlatformUrls.forEach { (label, url) ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(FetchBirdShapes.Chip)
+                                        .background(FetchbirdTokens.SurfaceContainer)
+                                        .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
+                                        .clickable {
+                                            addressUrl = url
+                                            activePageUrl = url
+                                            webViewRef?.loadUrl(url)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(label, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurface)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                        ) {
+                            PrimaryButton(
+                                text = "Save cookies",
+                                icon = Icons.Outlined.Key,
+                                onClick = {
+                                    val count = CookieExportManager.exportWebViewCookies(context, listOf(activePageUrl))
+                                    savedCookieCount = count
+                                    val msg = if (count > 0) "Saved $count session cookies privately" else "No cookies captured yet — sign in first"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (savedCookieCount > 0) {
+                                TextButton(
+                                    onClick = {
+                                        CookieExportManager.clearCookies(context)
+                                        savedCookieCount = 0
+                                        Toast.makeText(context, "Cleared saved cookies", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Text("Clear", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Embedded Isolated Android WebView
             item(key = "sniffer_webview", contentType = "webview") {
                 FetchBirdCard(contentPadding = PaddingValues(0.dp)) {
@@ -347,9 +441,10 @@ fun BrowserSnifferScreen(
                                 factory = { ctx ->
                                     WebView(ctx).apply {
                                         settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = false
+                                        settings.domStorageEnabled = true
                                         settings.allowFileAccess = false
                                         CookieManager.getInstance().setAcceptCookie(true)
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                         webViewClient = object : WebViewClient() {
                                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                 if (url != null) addressUrl = url

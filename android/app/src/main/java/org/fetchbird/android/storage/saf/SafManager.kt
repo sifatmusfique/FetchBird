@@ -37,19 +37,26 @@ object SafManager {
         }
     }
 
-    fun findExistingFile(context: Context, treeUri: Uri, displayName: String): DocumentFile? {
+    fun findExistingFile(
+        context: Context,
+        treeUri: Uri,
+        displayName: String,
+        subfolder: String? = null
+    ): DocumentFile? {
         return try {
             val root = DocumentFile.fromTreeUri(context, treeUri) ?: return null
-            root.findFile(displayName)
+            val dir = resolveSafDirectory(root, subfolder, createIfMissing = false) ?: return null
+            dir.findFile(displayName)
         } catch (_: Exception) {
             null
         }
     }
 
-    fun listExistingNames(context: Context, treeUri: Uri): Set<String> {
+    fun listExistingNames(context: Context, treeUri: Uri, subfolder: String? = null): Set<String> {
         return try {
             val root = DocumentFile.fromTreeUri(context, treeUri) ?: return emptySet()
-            root.listFiles().mapNotNull { it.name }.toSet()
+            val dir = resolveSafDirectory(root, subfolder, createIfMissing = false) ?: return emptySet()
+            dir.listFiles().mapNotNull { it.name }.toSet()
         } catch (_: Exception) {
             emptySet()
         }
@@ -59,14 +66,34 @@ object SafManager {
         context: Context,
         treeUri: Uri,
         displayName: String,
-        mimeType: String = "application/octet-stream"
+        mimeType: String = "application/octet-stream",
+        subfolder: String? = null
     ): Uri? {
         return try {
             val root = DocumentFile.fromTreeUri(context, treeUri) ?: return null
-            root.createFile(mimeType, displayName)?.uri
+            val dir = resolveSafDirectory(root, subfolder, createIfMissing = true) ?: return null
+            dir.createFile(mimeType, displayName)?.uri
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun resolveSafDirectory(
+        root: DocumentFile,
+        subfolder: String?,
+        createIfMissing: Boolean
+    ): DocumentFile? {
+        val clean = sanitizeRelativeSubfolder(subfolder) ?: return root
+        var current = root
+        for (segment in clean.split('/')) {
+            val existing = current.findFile(segment)
+            current = when {
+                existing != null && existing.isDirectory -> existing
+                existing == null && createIfMissing -> current.createDirectory(segment) ?: return null
+                else -> return null
+            }
+        }
+        return current
     }
 
     fun deleteDocument(context: Context, uri: Uri): Boolean {
@@ -110,11 +137,52 @@ object SafManager {
         return uri.toString()
     }
 
-    fun ensurePublicFetchBirdDirectory(context: Context): Boolean {
-        val publicDir = File(
+    fun sanitizeRelativeSubfolder(rawSubfolder: String?): String? {
+        if (rawSubfolder.isNullOrBlank()) return null
+        val segments = rawSubfolder
+            .replace('\\', '/')
+            .split('/')
+            .map { seg ->
+                seg.trim()
+                    .replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
+                    .trim('.')
+            }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+        return if (segments.isEmpty()) null else segments.joinToString("/")
+    }
+
+    fun resolveCategorySubfolder(displayName: String, mimeType: String?): String {
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val mime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return when {
+            ext == "apk" || ext == "apks" || ext == "xapk" || mime == "application/vnd.android.package-archive" -> "APKs"
+            ext in setOf("mp4", "mkv", "webm", "mov", "avi", "flv", "m4v", "ts", "3gp") || mime.startsWith("video/") -> "Video"
+            ext in setOf("mp3", "m4a", "flac", "wav", "opus", "ogg", "aac", "wma") || mime.startsWith("audio/") -> "Audio"
+            ext in setOf("zip", "rar", "7z", "tar", "gz", "xz", "bz2", "tgz", "iso", "jar") ||
+                mime in setOf("application/zip", "application/x-tar", "application/gzip", "application/x-7z-compressed", "application/vnd.rar") -> "Archives"
+            ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic", "avif") || mime.startsWith("image/") -> "Images"
+            ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "epub", "json", "xml") ||
+                mime.startsWith("text/") || mime == "application/pdf" -> "Documents"
+            else -> "Other"
+        }
+    }
+
+    fun resolvePublicRelativePath(subfolder: String? = null): String {
+        val clean = sanitizeRelativeSubfolder(subfolder)
+        return if (clean == null) {
+            "${Environment.DIRECTORY_DOWNLOADS}/$DEFAULT_PUBLIC_FOLDER_NAME"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/$DEFAULT_PUBLIC_FOLDER_NAME/$clean"
+        }
+    }
+
+    fun ensurePublicFetchBirdDirectory(context: Context, subfolder: String? = null): Boolean {
+        val cleanSub = sanitizeRelativeSubfolder(subfolder)
+        val baseDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             DEFAULT_PUBLIC_FOLDER_NAME
         )
+        val publicDir = if (cleanSub == null) baseDir else File(baseDir, cleanSub)
         if ((publicDir.exists() && publicDir.isDirectory) || publicDir.mkdirs()) {
             return true
         }
@@ -122,10 +190,7 @@ object SafManager {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, ".fetchbird_folder_init")
             put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
-            put(
-                MediaStore.Downloads.RELATIVE_PATH,
-                "${Environment.DIRECTORY_DOWNLOADS}/$DEFAULT_PUBLIC_FOLDER_NAME"
-            )
+            put(MediaStore.Downloads.RELATIVE_PATH, resolvePublicRelativePath(cleanSub))
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val tempUri = runCatching {
@@ -169,16 +234,14 @@ object SafManager {
     fun createPublicDownloadEntry(
         context: Context,
         displayName: String,
-        mimeType: String = "application/octet-stream"
+        mimeType: String = "application/octet-stream",
+        subfolder: String? = null
     ): Uri? {
         return runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, displayName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(
-                    MediaStore.Downloads.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/$DEFAULT_PUBLIC_FOLDER_NAME"
-                )
+                put(MediaStore.Downloads.RELATIVE_PATH, resolvePublicRelativePath(subfolder))
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)

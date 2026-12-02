@@ -12,6 +12,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY priority ASC, created_at DESC")
     fun getAllDownloads(): Flow<List<DownloadEntity>>
 
+    @Query("SELECT * FROM downloads ORDER BY created_at DESC")
+    suspend fun getAllDownloadsOnce(): List<DownloadEntity>
+
     @Query("SELECT * FROM downloads WHERE state IN (:states) ORDER BY priority ASC, created_at ASC")
     fun getDownloadsByState(states: List<String>): Flow<List<DownloadEntity>>
 

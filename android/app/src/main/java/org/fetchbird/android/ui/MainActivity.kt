@@ -97,9 +97,11 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_TARGET_URL = "org.fetchbird.android.EXTRA_TARGET_URL"
+        const val EXTRA_OPEN_ADD = "org.fetchbird.android.EXTRA_OPEN_ADD"
     }
 
     private var sharedUrlState = mutableStateOf<String?>(null)
+    private var openAddTriggerState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,7 +131,9 @@ class MainActivity : ComponentActivity() {
                     settingsState = settingsState,
                     useDarkTheme = useDarkTheme,
                     incomingSharedUrl = sharedUrlState.value,
-                    onConsumeSharedUrl = { sharedUrlState.value = null }
+                    openAddRequested = openAddTriggerState.value,
+                    onConsumeSharedUrl = { sharedUrlState.value = null },
+                    onConsumeOpenAdd = { openAddTriggerState.value = false }
                 )
             }
         }
@@ -164,15 +168,26 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         val directExtra = intent?.getStringExtra(EXTRA_TARGET_URL)
         if (!directExtra.isNullOrBlank()) {
-            sharedUrlState.value = FormatUtils.extractFirstHttpUrl(directExtra) ?: directExtra.trim()
+            sharedUrlState.value = FormatUtils.extractFirstDownloadableUrl(directExtra) ?: directExtra.trim()
             return
         }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-            val url = FormatUtils.extractFirstHttpUrl(shared)
+            val url = FormatUtils.extractFirstDownloadableUrl(shared)
             if (!url.isNullOrBlank()) {
                 sharedUrlState.value = url
             }
+            return
+        }
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val dataUri = intent.dataString
+            if (!dataUri.isNullOrBlank()) {
+                sharedUrlState.value = FormatUtils.extractFirstDownloadableUrl(dataUri) ?: dataUri.trim()
+                return
+            }
+        }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ADD, false) == true) {
+            openAddTriggerState.value = true
         }
     }
 }
@@ -190,7 +205,9 @@ private fun FetchbirdAppRoot(
     settingsState: AppSettingsState,
     useDarkTheme: Boolean,
     incomingSharedUrl: String?,
-    onConsumeSharedUrl: () -> Unit
+    openAddRequested: Boolean,
+    onConsumeSharedUrl: () -> Unit,
+    onConsumeOpenAdd: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -213,17 +230,21 @@ private fun FetchbirdAppRoot(
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
-            val extracted = FormatUtils.extractFirstHttpUrl(text)
+            val extracted = FormatUtils.extractFirstDownloadableUrl(text)
             if (!extracted.isNullOrBlank()) {
                 clipboardUrl = extracted
             }
         }
     }
 
-    LaunchedEffect(incomingSharedUrl) {
+    LaunchedEffect(incomingSharedUrl, openAddRequested) {
         if (!incomingSharedUrl.isNullOrBlank()) {
             pendingAddUrl = incomingSharedUrl
             onConsumeSharedUrl()
+            navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
+        } else if (openAddRequested) {
+            pendingAddUrl = null
+            onConsumeOpenAdd()
             navController.navigate(FetchbirdRoutes.ADD_DOWNLOAD)
         }
     }
@@ -344,11 +365,12 @@ private fun FetchbirdAppRoot(
                         initialUrl = pendingAddUrl,
                         settingsState = settingsState,
                         onProbeUrl = { url -> app.transferEngine.probeUrl(url) },
+                        onProbePlaylist = { url -> app.transferEngine.probePlaylist(url) },
                         onPickSafDirectory = { safTreeLauncher.launch(null) },
                         onOpenBatchImport = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
                         onOpenBrowserSniffer = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
                         onOpenBearerHeaders = { host -> navController.navigate(FetchbirdRoutes.bearerHeaders(host)) },
-                        onSubmit = { url, name, workers, checksum, wifiOnly, startNow, probed ->
+                        onSubmit = { url, name, workers, checksum, wifiOnly, startNow, probed, trimStart, trimEnd ->
                             scope.launch {
                                 app.transferEngine.enqueueDownload(
                                     url = url,
@@ -357,7 +379,23 @@ private fun FetchbirdAppRoot(
                                     checksumExpected = checksum,
                                     wifiOnly = wifiOnly,
                                     startImmediately = startNow,
-                                    probed = probed
+                                    probed = probed,
+                                    clipStart = trimStart,
+                                    clipEnd = trimEnd
+                                )
+                            }
+                            navController.popBackStack()
+                        },
+                        onSubmitPlaylist = { plTitle, entries, fmtId, saveSubfolder, workers, wifiOnly ->
+                            scope.launch {
+                                app.transferEngine.enqueuePlaylistEntries(
+                                    playlistTitle = plTitle,
+                                    entries = entries,
+                                    formatId = fmtId,
+                                    saveInSubfolder = saveSubfolder,
+                                    workerCount = workers,
+                                    wifiOnly = wifiOnly,
+                                    startImmediately = true
                                 )
                             }
                             navController.popBackStack()
@@ -402,6 +440,10 @@ private fun FetchbirdAppRoot(
                         onBack = { navController.popBackStack() },
                         onPause = { id -> app.transferEngine.pauseDownload(id) },
                         onResume = { id -> app.transferEngine.resumeDownload(id) },
+                        onRefreshLink = { id, newUrl ->
+                            scope.launch { app.transferEngine.refreshDownloadUrl(id, newUrl) }
+                        },
+                        safTreeUri = settingsState.defaultSafTreeUri,
                         onCancel = { id, del -> app.transferEngine.cancelDownload(id, del) },
                         onOpenIntegrity = { id -> navController.navigate(FetchbirdRoutes.integrity(id)) },
                         onOpenAuthVault = { host, id -> navController.navigate(FetchbirdRoutes.authVault(host, id)) },
@@ -692,6 +734,10 @@ private fun MainTabsLayer(
                         onPause = { id -> app.transferEngine.pauseDownload(id) },
                         onResume = { id -> app.transferEngine.resumeDownload(id) },
                         onRedownload = { id -> app.transferEngine.redownload(id) },
+                        onRefreshLink = { id, newUrl ->
+                            scope.launch { app.transferEngine.refreshDownloadUrl(id, newUrl) }
+                        },
+                        safTreeUri = settingsState.defaultSafTreeUri,
                         onCancel = { id -> app.transferEngine.cancelDownload(id, deletePartial = false) },
                         onDelete = { id -> app.transferEngine.deleteDownload(id, deleteFile = true) },
                         onAddClick = {
@@ -791,6 +837,16 @@ private fun MainTabsLayer(
                         onOpenDiagnostics = { navController.navigate(FetchbirdRoutes.DIAGNOSTICS_VIEWER) },
                         onOpenOnboarding = { navController.navigate(FetchbirdRoutes.ONBOARDING_PERMISSIONS) },
                         onUpdateExtractors = { app.transferEngine.updateSocialExtractors() },
+                        onToggleAutoCategorize = { v -> app.settings.update { it.copy(autoCategorizeByType = v) } },
+                        onToggleAutoExtractArchives = { v -> app.settings.update { it.copy(autoExtractArchives = v) } },
+                        onToggleSha256Sidecar = { v -> app.settings.update { it.copy(autoGenerateSha256Manifest = v) } },
+                        onToggleEmbedMetadata = { v -> app.settings.update { it.copy(embedMediaMetadata = v) } },
+                        onToggleEmbedSubtitles = { v -> app.settings.update { it.copy(embedSubtitles = v) } },
+                        onToggleSponsorBlock = { v -> app.settings.update { it.copy(sponsorBlockEnabled = v) } },
+                        onUpdateProxy = { cfg -> app.settings.update { it.copy(proxyConfig = cfg) } },
+                        onOpenSocialCookies = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
+                        onExportBackup = { uri -> app.transferEngine.exportBackupToUri(uri) },
+                        onImportBackup = { uri -> app.transferEngine.importBackupFromUri(uri) },
                         listState = settingsListState
                     )
                 }

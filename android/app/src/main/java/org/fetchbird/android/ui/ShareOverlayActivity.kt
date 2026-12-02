@@ -169,7 +169,7 @@ class ShareOverlayActivity : ComponentActivity() {
 
     private fun consumeShareIntent(intent: Intent?) {
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
-        val extracted = FormatUtils.extractFirstHttpUrl(sharedText)
+        val extracted = FormatUtils.extractFirstDownloadableUrl(sharedText)
         val subject = intent?.getStringExtra(Intent.EXTRA_SUBJECT)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -178,7 +178,7 @@ class ShareOverlayActivity : ComponentActivity() {
             targetUrlState.value = extracted
             titleHintState.value = subject
         } else {
-            Toast.makeText(applicationContext, "No downloadable HTTP/HTTPS link found in shared text.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "No downloadable HTTP/HTTPS or magnet link found in shared text.", Toast.LENGTH_SHORT).show()
             finish()
         }
     }
@@ -228,6 +228,8 @@ private fun ShareOverlaySheetHost(
     var wifiOnly by remember { mutableStateOf(settingsState.wifiOnlyLargeFiles) }
     var verifyChecksum by remember { mutableStateOf(false) }
     var checksumInput by remember { mutableStateOf("") }
+    var clipStart by remember { mutableStateOf("") }
+    var clipEnd by remember { mutableStateOf("") }
     var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.toFloat()) }
     var showAdvanced by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -331,11 +333,13 @@ private fun ShareOverlaySheetHost(
             app.transferEngine.enqueueDownload(
                 url = sharedUrl,
                 customName = finalName,
-                workerCount = if (isMediaSheet) 1 else workerSlider.toInt(),
+                workerCount = if (isMediaSheet) 16 else workerSlider.toInt(),
                 checksumExpected = checksumInput.takeIf { verifyChecksum && it.isNotBlank() },
                 wifiOnly = wifiOnly,
                 startImmediately = startImmediately,
-                probed = resolvedProbe
+                probed = resolvedProbe,
+                clipStart = clipStart.takeIf { isMediaSheet && it.isNotBlank() },
+                clipEnd = clipEnd.takeIf { isMediaSheet && it.isNotBlank() }
             )
             onEnqueued(
                 if (startImmediately) "Downloading '$finalName'"
@@ -834,7 +838,40 @@ private fun ShareOverlaySheetHost(
                                             }
                                         }
 
-                                        if (!isMediaSheet) {
+                                        if (isMediaSheet) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                                            ) {
+                                                listOf(
+                                                    Triple(clipStart, "Trim start (00:30)", { v: String -> clipStart = v }),
+                                                    Triple(clipEnd, "Trim end (02:00)", { v: String -> clipEnd = v })
+                                                ).forEach { (value, hint, onChange) ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 40.dp)
+                                                            .clip(FetchBirdShapes.Chip)
+                                                            .background(FetchbirdTokens.Surface)
+                                                            .border(1.dp, FetchbirdTokens.OutlineVariant, FetchBirdShapes.Chip)
+                                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                        contentAlignment = Alignment.CenterStart
+                                                    ) {
+                                                        if (value.isEmpty()) {
+                                                            Text(hint, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1)
+                                                        }
+                                                        BasicTextField(
+                                                            value = value,
+                                                            onValueChange = onChange,
+                                                            singleLine = true,
+                                                            textStyle = FetchbirdType.MonoMetricSm.copy(color = FetchbirdTokens.OnSurface),
+                                                            cursorBrush = SolidColor(FetchbirdTokens.Primary),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
                                             Column {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),

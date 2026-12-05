@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import org.fetchbird.android.domain.model.ConflictPolicy
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.storage.saf.SafManager
 import org.fetchbird.android.ui.components.ConfirmationDialog
 import org.fetchbird.android.ui.components.EmptyState
 import org.fetchbird.android.ui.components.FetchBirdCard
@@ -195,7 +196,9 @@ fun StorageConflictScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = desc,
+                                        text = if (policy == ConflictPolicy.REPICK_SAF && pickedTreeUri != null) {
+                                            "Selected: ${SafManager.describeTreeUri(pickedTreeUri)}"
+                                        } else desc,
                                         style = FetchbirdType.Supporting,
                                         color = if (selected) FetchbirdTokens.OnPrimaryContainer.copy(alpha = 0.85f) else FetchbirdTokens.OnSurfaceVariant
                                     )
@@ -221,11 +224,16 @@ fun StorageConflictScreen(
 
             item(key = "conflict_ctas", contentType = "cta") {
                 Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
+                    val needsFolderPick = selectedPolicy == ConflictPolicy.REPICK_SAF && pickedTreeUri == null
                     PrimaryButton(
-                        text = "Resolve & save file",
+                        text = if (needsFolderPick) "Choose destination folder" else "Resolve & save file",
                         onClick = {
-                            onResolve(item.id, selectedPolicy, pickedTreeUri)
-                            onBack()
+                            if (needsFolderPick) {
+                                safLauncher.launch(null)
+                            } else {
+                                onResolve(item.id, selectedPolicy, pickedTreeUri)
+                                onBack()
+                            }
                         },
                         icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                         modifier = Modifier.fillMaxWidth()

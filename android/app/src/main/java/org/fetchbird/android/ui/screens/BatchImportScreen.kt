@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.engine.TorrentUrlClassifier
 import org.fetchbird.android.ui.components.FetchBirdCard
 import org.fetchbird.android.ui.components.FetchbirdStackTopBar
 import org.fetchbird.android.ui.components.PrimaryButton
@@ -80,19 +81,22 @@ import org.fetchbird.android.ui.theme.FetchbirdType
 fun BatchImportScreen(
     settingsState: AppSettingsState,
     onPickSafDirectory: () -> Unit,
-    onImportUrls: (urls: List<String>, wifiOnly: Boolean, startImmediately: Boolean) -> Unit,
+    onImportUrls: (urls: List<String>, wifiOnly: Boolean, dispatchMode: Int) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     var rawText by remember { mutableStateOf("") }
-    var wifiOnly by remember { mutableStateOf(true) }
+    var wifiOnly by remember { mutableStateOf(settingsState.wifiOnlyLargeFiles) }
     var dispatchMode by remember { mutableIntStateOf(2) } // 0=Paused, 1=Sequential, 2=Concurrent
-    var selectedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var deselectedUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val parsedLines = remember(rawText) {
         rawText.lines()
-            .map { it.trim() }
-            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .mapNotNull { FormatUtils.extractFirstDownloadableUrl(it) ?: it.trim().takeIf { line ->
+                line.startsWith("http://", true) ||
+                    line.startsWith("https://", true) ||
+                    TorrentUrlClassifier.isMagnetUri(line)
+            } }
     }
     val uniqueUrls = remember(parsedLines) { parsedLines.distinct() }
     val dupeCount = parsedLines.size - uniqueUrls.size
@@ -103,15 +107,16 @@ fun BatchImportScreen(
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             }.getOrNull()?.let { content ->
                 rawText = if (rawText.isBlank()) content else "$rawText\n$content"
-                selectedIndices = emptySet()
+                deselectedUrls = emptySet()
             }
         }
     }
 
-    fun isUrlSelected(index: Int): Boolean =
-        selectedIndices.isEmpty() || selectedIndices.contains(index)
+    fun isUrlSelected(url: String): Boolean = url !in deselectedUrls
 
-    val activeSelection = uniqueUrls.filterIndexed { index, _ -> isUrlSelected(index) }
+    val activeSelection = remember(uniqueUrls, deselectedUrls) {
+        uniqueUrls.filter { isUrlSelected(it) }
+    }
 
     Scaffold(
         containerColor = FetchbirdTokens.Background,
@@ -296,14 +301,20 @@ fun BatchImportScreen(
                 }
             }
 
-            itemsIndexed(uniqueUrls) { index, url ->
-                val checked = isUrlSelected(index)
+            itemsIndexed(uniqueUrls, key = { _, url -> url }) { _, url ->
+                val checked = isUrlSelected(url)
+                val isMagnet = TorrentUrlClassifier.isMagnetUri(url)
+                val title = if (isMagnet) TorrentUrlClassifier.extractDisplayNameFromMagnet(url) else FormatUtils.extractFilenameFromUrl(url)
+                val subtitle = if (isMagnet) "BitTorrent Magnet URI" else FormatUtils.extractHost(url)
+                val schemeLabel = when {
+                    isMagnet -> "MAGNET"
+                    url.startsWith("https://", true) -> "HTTPS"
+                    else -> "HTTP"
+                }
                 FetchBirdCard(
                     contentPadding = PaddingValues(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm),
                     modifier = Modifier.clickable {
-                        val next = if (selectedIndices.isEmpty()) uniqueUrls.indices.toMutableSet() else selectedIndices.toMutableSet()
-                        if (checked) next.remove(index) else next.add(index)
-                        selectedIndices = next
+                        deselectedUrls = if (checked) deselectedUrls + url else deselectedUrls - url
                     }
                 ) {
                     Row(
@@ -317,11 +328,11 @@ fun BatchImportScreen(
                         )
                         Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                         Column(modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)) {
-                            Text(FormatUtils.extractFilenameFromUrl(url), style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(FormatUtils.extractHost(url), style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(title, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(subtitle, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         StatusIndicator(
-                            text = if (url.startsWith("https://", true)) "HTTPS" else "HTTP",
+                            text = schemeLabel,
                             textColor = FetchbirdTokens.Primary,
                             containerColor = FetchbirdTokens.PrimaryContainer
                         )
@@ -393,14 +404,14 @@ fun BatchImportScreen(
                         text = if (dispatchMode == 0) "Add ${activeSelection.size} to queue (paused)" else "Start ${activeSelection.size} downloads",
                         enabled = activeSelection.isNotEmpty(),
                         icon = Icons.Outlined.CloudDownload,
-                        onClick = { onImportUrls(activeSelection, wifiOnly, dispatchMode != 0) },
+                        onClick = { onImportUrls(activeSelection, wifiOnly, dispatchMode) },
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (dispatchMode == 0) {
                         SecondaryButton(
                             text = "Start all immediately",
                             enabled = activeSelection.isNotEmpty(),
-                            onClick = { onImportUrls(activeSelection, wifiOnly, true) },
+                            onClick = { onImportUrls(activeSelection, wifiOnly, 2) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

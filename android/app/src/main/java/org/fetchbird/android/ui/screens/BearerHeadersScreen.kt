@@ -68,7 +68,6 @@ import org.fetchbird.android.ui.components.SectionHeader
 import org.fetchbird.android.ui.components.SettingsDivider
 import org.fetchbird.android.ui.components.SettingsGroup
 import org.fetchbird.android.ui.components.SettingsRow
-import org.fetchbird.android.ui.components.SettingsToggleRow
 import org.fetchbird.android.ui.components.StatusIndicator
 import org.fetchbird.android.ui.theme.FetchBirdDimensions
 import org.fetchbird.android.ui.theme.FetchBirdShapes
@@ -96,7 +95,6 @@ fun BearerHeadersScreen(
     var prefix by remember { mutableStateOf("Bearer") }
     var tokenInput by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
-    var keystoreEncryption by remember { mutableStateOf(true) }
     var probeFeedback by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var newHeaderName by remember { mutableStateOf("") }
@@ -274,8 +272,12 @@ fun BearerHeadersScreen(
                                 Icon(Icons.Outlined.Close, contentDescription = "Remove header ${header.name}", tint = FetchbirdTokens.Error)
                             }
                         }
+                        val maskedValue = if (header.isSecret) {
+                            if (header.value.length <= 8) "••••••••"
+                            else "${header.value.take(3)}••••••••${header.value.takeLast(2)}"
+                        } else header.value
                         Text(
-                            text = if (header.isSecret) "${header.value.take(4)}••••••••${header.value.takeLast(2)}" else header.value,
+                            text = maskedValue,
                             style = FetchbirdType.MonoLog,
                             color = FetchbirdTokens.OnSurfaceVariant,
                             maxLines = 1,
@@ -303,11 +305,11 @@ fun BearerHeadersScreen(
                         showChevron = false
                     )
                     SettingsDivider()
-                    SettingsToggleRow(
-                        title = "Encrypt in Android Keystore",
-                        subtitle = "Protect tokens and header values at rest",
-                        checked = keystoreEncryption,
-                        onCheckedChange = { keystoreEncryption = it }
+                    SettingsRow(
+                        title = "Encrypted in Android Keystore",
+                        subtitle = "Tokens and headers are protected at rest with AES-256-GCM",
+                        valueText = "AES-256-GCM",
+                        showChevron = false
                     )
                 }
             }

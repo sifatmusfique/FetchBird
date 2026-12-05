@@ -36,11 +36,13 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +51,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.fetchbird.android.ui.theme.FetchBirdMotion
 import kotlin.math.abs
 import androidx.navigation.NavController
@@ -224,14 +229,28 @@ private fun FetchbirdAppRoot(
 
     var pendingAddUrl by remember { mutableStateOf<String?>(null) }
     var clipboardUrl by remember { mutableStateOf<String?>(null) }
+    var dismissedClipboardUrl by remember { mutableStateOf<String?>(null) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(resumeTick) {
         withFrameNanos { }
+        kotlinx.coroutines.delay(150L)
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
             val extracted = FormatUtils.extractFirstDownloadableUrl(text)
-            if (!extracted.isNullOrBlank()) {
+            if (!extracted.isNullOrBlank() && extracted != dismissedClipboardUrl) {
                 clipboardUrl = extracted
             }
         }
@@ -310,7 +329,10 @@ private fun FetchbirdAppRoot(
                 activityListState = activityListState,
                 settingsListState = settingsListState,
                 clipboardUrl = clipboardUrl,
-                onClearClipboardUrl = { clipboardUrl = null },
+                onClearClipboardUrl = {
+                    dismissedClipboardUrl = clipboardUrl
+                    clipboardUrl = null
+                },
                 onPrepareAddDownload = { url -> pendingAddUrl = url },
                 onPickSafDirectory = { safTreeLauncher.launch(null) }
             )
@@ -408,15 +430,13 @@ private fun FetchbirdAppRoot(
                     BatchImportScreen(
                         settingsState = settingsState,
                         onPickSafDirectory = { safTreeLauncher.launch(null) },
-                        onImportUrls = { urls, wifiOnly, startNow ->
+                        onImportUrls = { urls, wifiOnly, dispatchMode ->
                             scope.launch {
-                                urls.forEach { u ->
-                                    app.transferEngine.enqueueDownload(
-                                        url = u,
-                                        wifiOnly = wifiOnly,
-                                        startImmediately = startNow
-                                    )
-                                }
+                                app.transferEngine.enqueueBatchUrls(
+                                    urls = urls,
+                                    wifiOnly = wifiOnly,
+                                    dispatchMode = dispatchMode
+                                )
                             }
                             navController.popBackStack(FetchbirdRoutes.DOWNLOADS_HOME, inclusive = false)
                         },
@@ -498,11 +518,15 @@ private fun FetchbirdAppRoot(
                 ) { entry ->
                     val host = URLDecoder.decode(entry.arguments?.getString("host") ?: "default", "UTF-8")
                     val downloadId = entry.arguments?.getString("downloadId") ?: "none"
-                    val cookies = remember(host, downloadId) { app.cookieStore.getAllCookies() }
+                    val cookies by app.cookieStore.cookiesFlow.collectAsState()
                     AuthVaultScreen(
                         initialHost = host,
                         downloadId = downloadId,
                         cookies = cookies,
+                        shareBrowserCookies = settingsState.shareBrowserCookies,
+                        onToggleShareBrowserCookies = { enabled ->
+                            app.settings.update { it.copy(shareBrowserCookies = enabled) }
+                        },
                         onSaveCredential = { h, r, s, sec -> app.transferEngine.saveCredential(h, r, s, sec) },
                         onAddCookie = { c -> app.transferEngine.addCookie(c) },
                         onPurgeDomain = { h -> app.transferEngine.purgeDomainSecrets(h) },
@@ -584,6 +608,9 @@ private fun FetchbirdAppRoot(
                         initialRules = settingsState.scheduleRules,
                         onSaveRules = { updated ->
                             app.settings.update { it.copy(scheduleRules = updated) }
+                        },
+                        onCheckRules = { candidate ->
+                            app.transferEngine.evaluateSchedulePreview(candidate)
                         },
                         onBack = { navController.popBackStack() }
                     )
@@ -847,7 +874,8 @@ private fun MainTabsLayer(
                         onOpenSocialCookies = { navController.navigate(FetchbirdRoutes.BROWSER_SNIFFER) },
                         onExportBackup = { uri -> app.transferEngine.exportBackupToUri(uri) },
                         onImportBackup = { uri -> app.transferEngine.importBackupFromUri(uri) },
-                        listState = settingsListState
+                        listState = settingsListState,
+                        isVisible = isPageVisible && isMainTabsActive
                     )
                 }
             }

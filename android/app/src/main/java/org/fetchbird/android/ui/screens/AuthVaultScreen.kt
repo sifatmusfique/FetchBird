@@ -78,6 +78,8 @@ fun AuthVaultScreen(
     initialHost: String,
     downloadId: String,
     cookies: List<ScopedCookie>,
+    shareBrowserCookies: Boolean = true,
+    onToggleShareBrowserCookies: (Boolean) -> Unit = {},
     onSaveCredential: (host: String, realm: String, scheme: String, secret: String) -> Unit,
     onAddCookie: (ScopedCookie) -> Unit,
     onPurgeDomain: (String) -> Unit,
@@ -93,8 +95,7 @@ fun AuthVaultScreen(
     var bearerToken by remember { mutableStateOf("") }
     var cookieName by remember { mutableStateOf("") }
     var cookieValue by remember { mutableStateOf("") }
-    var rememberInKeystore by remember { mutableStateOf(false) }
-    var shareSnifferCookies by remember { mutableStateOf(false) }
+    var rememberInKeystore by remember { mutableStateOf(true) }
     var showPurgeConfirm by remember { mutableStateOf(false) }
 
     val domainCookies = cookies.filter { it.domain.contains(host, ignoreCase = true) || cookies.isEmpty() }
@@ -313,8 +314,8 @@ fun AuthVaultScreen(
                     SettingsToggleRow(
                         title = "Use browser session cookies",
                         subtitle = "Share cookies captured by the built-in web browser",
-                        checked = shareSnifferCookies,
-                        onCheckedChange = { shareSnifferCookies = it }
+                        checked = shareBrowserCookies,
+                        onCheckedChange = onToggleShareBrowserCookies
                     )
                     SettingsDivider()
                     Box(modifier = Modifier.padding(FetchBirdSpacing.Lg)) {
@@ -344,8 +345,17 @@ fun AuthVaultScreen(
                         icon = Icons.Outlined.PlayArrow,
                         onClick = {
                             if (rememberInKeystore) {
-                                val secret = if (activeTab == 1) bearerToken else "$username:$password"
-                                onSaveCredential(host, "default", if (activeTab == 1) "Bearer" else "Basic", secret)
+                                when (activeTab) {
+                                    0 -> if (username.isNotBlank() || password.isNotBlank()) {
+                                        onSaveCredential(host, "default", "Basic", "${username.trim()}:$password")
+                                    }
+                                    1 -> if (bearerToken.isNotBlank()) {
+                                        onSaveCredential(host, "default", "Bearer", bearerToken.trim())
+                                    }
+                                }
+                            }
+                            if (activeTab == 2 && cookieName.isNotBlank()) {
+                                onAddCookie(ScopedCookie(cookieName.trim(), cookieValue.trim(), host, "/", isSecure = isTls, isHttpOnly = true))
                             }
                             if (downloadId != "none") onResumeTransfer(downloadId)
                             onBack()

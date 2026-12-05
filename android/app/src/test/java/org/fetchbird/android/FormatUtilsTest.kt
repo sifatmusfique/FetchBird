@@ -47,4 +47,16 @@ class FormatUtilsTest {
         assertEquals("1m 15s", FormatUtils.formatEta(75L))
         assertEquals("1h 1m", FormatUtils.formatEta(3665L))
     }
+
+    @Test
+    fun formatDurationFormatsElapsedCompletionTimes() {
+        assertEquals("<1s", FormatUtils.formatDuration(0L))
+        assertEquals("<1s", FormatUtils.formatDuration(450L))
+        assertEquals("1s", FormatUtils.formatDuration(1000L))
+        assertEquals("42s", FormatUtils.formatDuration(42_500L))
+        assertEquals("2m", FormatUtils.formatDuration(120_000L))
+        assertEquals("2m 5s", FormatUtils.formatDuration(125_000L))
+        assertEquals("1h", FormatUtils.formatDuration(3600_000L))
+        assertEquals("1h 4m", FormatUtils.formatDuration(3840_000L))
+    }
 }

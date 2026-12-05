@@ -63,6 +63,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +76,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -147,9 +152,11 @@ fun SettingsScreen(
     onOpenSocialCookies: () -> Unit = {},
     onExportBackup: suspend (Uri) -> Result<Int> = { Result.success(0) },
     onImportBackup: suspend (Uri) -> Result<Pair<Int, Int>> = { Result.success(0 to 0) },
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    isVisible: Boolean = true
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var extractorStatus by remember { mutableStateOf("YouTube, Instagram, TikTok, Facebook & more") }
     var updatingExtractors by remember { mutableStateOf(false) }
@@ -163,7 +170,22 @@ fun SettingsScreen(
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateStatusText by remember { mutableStateOf("Installed: v${BuildConfig.VERSION_NAME}") }
     var downloadingUpdatePct by remember { mutableIntStateOf(-1) }
-    val savedCookiesCount = remember { CookieExportManager.getSavedCookieCount(context) }
+    var savedCookiesCount by remember { mutableIntStateOf(CookieExportManager.getSavedCookieCount(context)) }
+
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            savedCookiesCount = CookieExportManager.getSavedCookieCount(context)
+        }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                savedCookiesCount = CookieExportManager.getSavedCookieCount(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")

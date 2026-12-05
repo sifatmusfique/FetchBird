@@ -116,6 +116,49 @@ object SafManager {
         }
     }
 
+    fun deletePublicDownloadSidecar(context: Context, displayName: String, subfolder: String? = null) {
+        val candidates = setOf("$displayName.sha256", "$displayName.sha256.txt")
+        val cleanSub = sanitizeRelativeSubfolder(subfolder)
+        val dir = if (cleanSub == null) {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DEFAULT_PUBLIC_FOLDER_NAME)
+        } else {
+            File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DEFAULT_PUBLIC_FOLDER_NAME), cleanSub)
+        }
+        candidates.forEach { sidecarName ->
+            runCatching { File(dir, sidecarName).takeIf { it.isFile }?.delete() }
+        }
+        runCatching {
+            val relPath = "${resolvePublicRelativePath(cleanSub)}/"
+            val selection = "${MediaStore.Downloads.RELATIVE_PATH} = ? AND (${MediaStore.Downloads.DISPLAY_NAME} = ? OR ${MediaStore.Downloads.DISPLAY_NAME} = ?)"
+            val args = arrayOf(relPath, "$displayName.sha256", "$displayName.sha256.txt")
+            context.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, selection, args)
+        }
+        runCatching {
+            val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? OR ${MediaStore.Downloads.DISPLAY_NAME} = ?"
+            val args = arrayOf("$displayName.sha256", "$displayName.sha256.txt")
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.RELATIVE_PATH),
+                selection,
+                args,
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                val pathCol = cursor.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
+                while (cursor.moveToNext()) {
+                    val path = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
+                    if (path.contains(DEFAULT_PUBLIC_FOLDER_NAME, ignoreCase = true)) {
+                        val rowUri = android.content.ContentUris.withAppendedId(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            cursor.getLong(idCol)
+                        )
+                        context.contentResolver.delete(rowUri, null, null)
+                    }
+                }
+            }
+        }
+    }
+
     fun getDocumentSize(context: Context, uri: Uri): Long {
         return try {
             DocumentFile.fromSingleUri(context, uri)?.length() ?: -1L

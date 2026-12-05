@@ -1124,8 +1124,9 @@ private fun DownloadTransferCard(
                         }
                     }
                     DownloadStatus.COMPLETED -> {
+                        val leftLabel = if (!item.checksumComputed.isNullOrBlank()) "$hostLabel · Verified" else hostLabel
                         Text(
-                            text = hostLabel,
+                            text = leftLabel,
                             style = FetchbirdType.Supporting,
                             color = FetchbirdTokens.OnSurfaceVariant,
                             maxLines = 1,
@@ -1134,12 +1135,15 @@ private fun DownloadTransferCard(
                                 .weight(1f)
                                 .padding(end = FetchBirdSpacing.Sm)
                         )
-                        val verificationLabel = if (!item.checksumComputed.isNullOrBlank()) "Verified" else "Saved"
+                        val completedRightLabel = item.completedDurationMs?.let {
+                            "Took ${FormatUtils.formatDuration(it)}"
+                        } ?: if (!item.checksumComputed.isNullOrBlank()) "Verified" else "Saved"
                         Text(
-                            text = verificationLabel,
+                            text = completedRightLabel,
                             style = FetchbirdType.Supporting,
                             fontWeight = FontWeight.Medium,
-                            color = FetchbirdTokens.StatusSuccess
+                            color = FetchbirdTokens.StatusSuccess,
+                            maxLines = 1
                         )
                     }
                     else -> {

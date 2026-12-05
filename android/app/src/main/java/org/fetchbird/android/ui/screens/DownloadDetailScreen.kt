@@ -177,11 +177,18 @@ fun DownloadDetailScreen(
                                     style = FetchbirdType.LargeTitle,
                                     color = if (isCompleted) FetchbirdTokens.StatusSuccess else FetchbirdTokens.Primary
                                 )
+                                val completedDuration = item.completedDurationMs
                                 if (isRunning && item.etaSeconds != null) {
                                     Text(
                                         text = "${FormatUtils.formatEta(item.etaSeconds)} left",
                                         style = FetchbirdType.Supporting,
                                         color = FetchbirdTokens.OnSurfaceVariant
+                                    )
+                                } else if (isCompleted && completedDuration != null) {
+                                    Text(
+                                        text = "Took ${FormatUtils.formatDuration(completedDuration)}",
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.StatusSuccess
                                     )
                                 }
                             }

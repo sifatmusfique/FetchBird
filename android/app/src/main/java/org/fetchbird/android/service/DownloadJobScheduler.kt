@@ -17,7 +17,8 @@ object DownloadJobScheduler {
         context: Context,
         downloadId: String,
         requiresUnmeteredNetwork: Boolean = false,
-        requiresCharging: Boolean = false
+        requiresCharging: Boolean = false,
+        minLatencyMs: Long = 0L
     ): Boolean {
         val jobScheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             ?: return false
@@ -28,19 +29,33 @@ object DownloadJobScheduler {
             putString(DownloadJobService.EXTRA_DOWNLOAD_ID, downloadId)
         }
 
-        val builder = JobInfo.Builder(jobId, componentName)
-            .setExtras(extras)
-            .setRequiresCharging(requiresCharging)
-            .setRequiredNetworkType(
-                if (requiresUnmeteredNetwork) JobInfo.NETWORK_TYPE_UNMETERED
-                else JobInfo.NETWORK_TYPE_ANY
-            )
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            builder.setUserInitiated(true)
+        fun buildJob(useUidt: Boolean): JobInfo {
+            val builder = JobInfo.Builder(jobId, componentName)
+                .setExtras(extras)
+                .setRequiresCharging(requiresCharging)
+                .setRequiredNetworkType(
+                    if (requiresUnmeteredNetwork) JobInfo.NETWORK_TYPE_UNMETERED
+                    else JobInfo.NETWORK_TYPE_ANY
+                )
+            if (minLatencyMs > 0L) {
+                builder.setMinimumLatency(minLatencyMs)
+            }
+            if (useUidt && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                builder.setUserInitiated(true)
+            }
+            return builder.build()
         }
 
-        return jobScheduler.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val uidtScheduled = runCatching {
+                jobScheduler.schedule(buildJob(useUidt = true)) == JobScheduler.RESULT_SUCCESS
+            }.getOrDefault(false)
+            if (uidtScheduled) return true
+        }
+
+        return runCatching {
+            jobScheduler.schedule(buildJob(useUidt = false)) == JobScheduler.RESULT_SUCCESS
+        }.getOrDefault(false)
     }
 
     fun cancelDownloadJob(context: Context, downloadId: String) {
@@ -58,6 +73,18 @@ class DownloadJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val downloadId = params?.extras?.getString(EXTRA_DOWNLOAD_ID) ?: return false
         val app = applicationContext as? FetchBirdApp ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                val nm = DownloadNotificationManager(applicationContext)
+                val notif = nm.buildProgressNotification(null, 1, 0L, 0L, 0L)
+                setNotification(
+                    params,
+                    DownloadNotificationManager.NOTIFICATION_ID_FOREGROUND + 100 + (downloadId.hashCode() and 0xFF),
+                    notif,
+                    JOB_END_NOTIFICATION_POLICY_DETACH
+                )
+            }
+        }
         app.transferEngine.resumeOrStartFromJob(downloadId) {
             jobFinished(params, false)
         }

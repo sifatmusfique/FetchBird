@@ -3,8 +3,6 @@ package org.fetchbird.android.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -97,6 +95,7 @@ import org.fetchbird.android.ui.theme.FetchBirdSpacing
 import org.fetchbird.android.ui.theme.FetchbirdTokens
 import org.fetchbird.android.ui.theme.FetchbirdType
 import org.fetchbird.android.ui.util.DiagnosticEventFormatter
+import org.fetchbird.android.ui.util.FileIntentHelper
 
 private enum class ActivitySegment(val label: String) {
     HISTORY("Download history"),
@@ -471,29 +470,10 @@ fun ActivityHistoryScreen(
                                     toggleSelection()
                                 },
                                 onOpenFile = {
-                                    item.finalFileUri?.let { uriStr ->
-                                        runCatching {
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(Uri.parse(uriStr), item.contentType ?: "*/*")
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(intent)
-                                        }.onFailure {
-                                            Toast.makeText(context, "No viewer app found for this file type", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                                    FileIntentHelper.openDownloadedFile(context, item.finalFileUri, item.displayName, item.contentType)
                                 },
                                 onShareFile = {
-                                    item.finalFileUri?.let { uriStr ->
-                                        runCatching {
-                                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                                type = item.contentType ?: "*/*"
-                                                putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(intent, "Share ${item.displayName}"))
-                                        }
-                                    }
+                                    FileIntentHelper.shareDownloadedFile(context, item.finalFileUri, item.displayName, item.contentType)
                                 },
                                 onCopyChecksum = { hash ->
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

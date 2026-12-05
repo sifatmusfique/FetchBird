@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.fetchbird.android.core.security.AuthVault
 import org.fetchbird.android.domain.model.ScheduleRules
 import org.fetchbird.android.network.ProxyConfig
 import org.fetchbird.android.storage.saf.SafManager
@@ -55,6 +56,7 @@ data class AppSettingsState(
     val snifferAutoDetectPlaylists: Boolean = true,
     val snifferInterceptDirectFiles: Boolean = true,
     val snifferStripCrossOriginReferer: Boolean = true,
+    val shareBrowserCookies: Boolean = true,
     val autoCategorizeByType: Boolean = false,
     val autoExtractArchives: Boolean = false,
     val embedMediaMetadata: Boolean = true,
@@ -70,16 +72,43 @@ data class AppSettingsState(
     }
 }
 
-class AppSettings(context: Context) {
+class AppSettings(
+    context: Context,
+    private val authVault: AuthVault? = null
+) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("fetchbird_prefs", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(load())
     val state: StateFlow<AppSettingsState> = _state.asStateFlow()
 
+    private fun loadProxyPassword(): String {
+        val enc = prefs.getString("proxy_password_enc", null)
+        if (!enc.isNullOrBlank()) {
+            val decrypted = authVault?.let { vault ->
+                runCatching { vault.decryptString(enc) }.getOrNull()
+            }
+            if (decrypted != null) return decrypted
+        }
+        val legacyPlain = prefs.getString("proxy_password", "") ?: ""
+        val vault = authVault
+        if (legacyPlain.isNotEmpty() && vault != null) {
+            runCatching {
+                val migrated = vault.encryptString(legacyPlain)
+                prefs.edit()
+                    .putString("proxy_password_enc", migrated)
+                    .remove("proxy_password")
+                    .apply()
+            }
+        }
+        return legacyPlain
+    }
+
     private fun load(): AppSettingsState {
-        val ssidRaw = prefs.getString("sched_ssids", "Home_5G_Fiber,Office_Corp") ?: ""
-        val ssids = ssidRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val ssidRaw = prefs.getString("sched_ssids", "") ?: ""
+        val ssids = ssidRaw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "Home_5G_Fiber" && it != "Office_Corp" }
         val legacyDark = if (prefs.contains("dark_theme")) prefs.getBoolean("dark_theme", true) else null
         val resolvedMode = ThemeMode.fromStored(prefs.getString("theme_mode", null), legacyDark)
         val defaultTreeUri = prefs.getString("saf_tree_uri", null)
@@ -115,6 +144,7 @@ class AppSettings(context: Context) {
             snifferAutoDetectPlaylists = prefs.getBoolean("sniffer_playlists", true),
             snifferInterceptDirectFiles = prefs.getBoolean("sniffer_direct", true),
             snifferStripCrossOriginReferer = prefs.getBoolean("sniffer_strip_ref", true),
+            shareBrowserCookies = prefs.getBoolean("share_browser_cookies", true),
             autoCategorizeByType = prefs.getBoolean("auto_categorize", false),
             autoExtractArchives = prefs.getBoolean("auto_extract_archives", false),
             embedMediaMetadata = prefs.getBoolean("embed_media_metadata", true),
@@ -126,17 +156,17 @@ class AppSettings(context: Context) {
                 host = prefs.getString("proxy_host", "") ?: "",
                 port = prefs.getInt("proxy_port", 8080).coerceIn(1, 65535),
                 username = prefs.getString("proxy_username", "") ?: "",
-                password = prefs.getString("proxy_password", "") ?: ""
+                password = loadProxyPassword()
             ),
             scheduleRules = ScheduleRules(
-                enabled = prefs.getBoolean("sched_enabled", true),
+                enabled = prefs.getBoolean("sched_enabled", false),
                 startHour = prefs.getInt("sched_start_hour", 2),
                 endHour = prefs.getInt("sched_end_hour", 6),
                 activeDaysMask = prefs.getInt("sched_days_mask", 0b1111111),
                 unmeteredWifiOnly = prefs.getBoolean("sched_wifi_only", true),
                 ssidWhitelist = ssids,
                 roamVpnGuard = prefs.getBoolean("sched_vpn_guard", false),
-                requireCharging = prefs.getBoolean("sched_charging", true),
+                requireCharging = prefs.getBoolean("sched_charging", false),
                 minBatteryPercent = prefs.getInt("sched_min_battery", 25),
                 thermalProtection = prefs.getBoolean("sched_thermal", true)
             )
@@ -169,6 +199,7 @@ class AppSettings(context: Context) {
             putBoolean("sniffer_playlists", next.snifferAutoDetectPlaylists)
             putBoolean("sniffer_direct", next.snifferInterceptDirectFiles)
             putBoolean("sniffer_strip_ref", next.snifferStripCrossOriginReferer)
+            putBoolean("share_browser_cookies", next.shareBrowserCookies)
             putBoolean("auto_categorize", next.autoCategorizeByType)
             putBoolean("auto_extract_archives", next.autoExtractArchives)
             putBoolean("embed_media_metadata", next.embedMediaMetadata)
@@ -179,7 +210,21 @@ class AppSettings(context: Context) {
             putString("proxy_host", next.proxyConfig.host.trim())
             putInt("proxy_port", next.proxyConfig.port.coerceIn(1, 65535))
             putString("proxy_username", next.proxyConfig.username.trim())
-            putString("proxy_password", next.proxyConfig.password)
+            val pwd = next.proxyConfig.password
+            if (pwd.isEmpty()) {
+                remove("proxy_password_enc")
+                remove("proxy_password")
+            } else if (authVault != null) {
+                val enc = runCatching { authVault.encryptString(pwd) }.getOrNull()
+                if (enc != null) {
+                    putString("proxy_password_enc", enc)
+                    remove("proxy_password")
+                } else {
+                    putString("proxy_password", pwd)
+                }
+            } else {
+                putString("proxy_password", pwd)
+            }
             putBoolean("sched_enabled", next.scheduleRules.enabled)
             putInt("sched_start_hour", next.scheduleRules.startHour)
             putInt("sched_end_hour", next.scheduleRules.endHour)

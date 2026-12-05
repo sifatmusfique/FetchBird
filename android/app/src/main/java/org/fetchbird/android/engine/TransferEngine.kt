@@ -2,6 +2,7 @@ package org.fetchbird.android.engine
 
 import android.content.Context
 import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -41,7 +43,10 @@ import org.fetchbird.android.data.local.AppDatabase
 import org.fetchbird.android.data.local.AuthCredentialEntity
 import org.fetchbird.android.data.local.DownloadEntity
 import org.fetchbird.android.data.local.SegmentEntity
+import org.fetchbird.android.data.local.SettingEntity
 import org.fetchbird.android.data.local.TransferEventEntity
+import org.json.JSONArray
+import org.json.JSONObject
 import org.fetchbird.android.data.preferences.AppSettings
 import org.fetchbird.android.domain.model.ConflictPolicy
 import org.fetchbird.android.domain.model.CustomHeaderEntry
@@ -51,6 +56,7 @@ import org.fetchbird.android.domain.model.EventLevel
 import org.fetchbird.android.domain.model.PlaylistEntry
 import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
+import org.fetchbird.android.domain.model.ScheduleRules
 import org.fetchbird.android.domain.model.SegmentState
 import org.fetchbird.android.domain.model.SniffedMediaItem
 import org.fetchbird.android.domain.model.TransferEventItem
@@ -111,15 +117,20 @@ class TransferEngine(
     private val segmentDao = database.segmentDao()
     private val eventDao = database.transferEventDao()
     private val authDao = database.authCredentialDao()
+    private val settingDao = database.settingDao()
     private val notificationManager = DownloadNotificationManager(context)
 
     private val stagingDir = File(context.filesDir, "staging").apply { mkdirs() }
     private val localDownloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
+    private val torrentsCacheDir = File(stagingDir, "torrents").apply { mkdirs() }
 
     init {
         runCatching {
             System.setProperty("http.keepAlive", "true")
             System.setProperty("http.maxConnections", "32")
+        }
+        scope.launch {
+            observeNetworkRecovery()
         }
     }
 
@@ -156,6 +167,11 @@ class TransferEngine(
     val sniffedMedia: StateFlow<List<SniffedMediaItem>> = _sniffedMedia.asStateFlow()
 
     private val queueMutex = Mutex()
+    private val globalRateLimiter = TokenBucketRateLimiter()
+    private val manualStartIds = ConcurrentHashMap.newKeySet<String>()
+    private val sequentialQueueIds = CopyOnWriteArrayList<String>()
+    private val authHeaderCache = ConcurrentHashMap<String, String>()
+    private val thermalThrottleActive = AtomicBoolean(false)
     private val peakAggregateSpeed = MutableStateFlow(0L)
     val peakSpeedFlow: StateFlow<Long> = peakAggregateSpeed.asStateFlow()
     private val _rustEngineVersion = MutableStateFlow("FetchBird Rust Engine")
@@ -215,6 +231,14 @@ class TransferEngine(
     fun getTelemetryFor(downloadId: String): Flow<LiveTaskTelemetry> =
         liveTelemetry.map { it[downloadId] ?: LiveTaskTelemetry() }
 
+    fun evaluateSchedulePreview(rules: ScheduleRules): String =
+        SchedulePolicyEvaluator.describeLiveStatus(
+            context = context,
+            settings = settings.state.value,
+            networkStatus = networkMonitor.status.value,
+            candidateRules = rules
+        )
+
     fun getRustEngineVersion(): String {
         return try {
             getEngineVersion()
@@ -235,6 +259,7 @@ class TransferEngine(
         scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { SafManager.ensurePublicFetchBirdDirectory(context) }
+                loadPersistedSecurityState()
             }
             val interrupted = downloadDao.getInFlightOrQueued()
             for (item in interrupted) {
@@ -333,37 +358,70 @@ class TransferEngine(
         } else null
         val formatOption = SocialUrlClassifier.resolveFormatOption(formatId)
         val created = ArrayList<DownloadItem>(entries.size)
-        for (entry in entries) {
-            val baseName = FormatUtils.sanitizeFilename(entry.title).substringBeforeLast('.').ifBlank { "media" }
-            val probe = ProbeMetadata(
-                url = entry.url,
-                finalUrl = entry.url,
-                statusCode = 200,
-                rttMs = 0L,
-                contentLength = null,
-                supportsRange = false,
-                etag = null,
-                lastModified = null,
-                contentType = "social/${SocialUrlClassifier.detectPlatformLabel(entry.url).lowercase()}",
-                suggestedFilename = "$baseName.${formatOption.ext}",
-                isTls = entry.url.startsWith("https://", true),
-                isSocialMedia = true,
-                socialPlatform = SocialUrlClassifier.detectPlatformLabel(entry.url),
-                durationSeconds = entry.durationSeconds,
-                selectedFormatId = formatOption.id,
-                formatOptions = listOf(formatOption)
-            )
-            created.add(
-                enqueueDownload(
+            for (entry in entries) {
+                val baseName = FormatUtils.sanitizeFilename(entry.title).substringBeforeLast('.').ifBlank { "media" }
+                val probe = ProbeMetadata(
                     url = entry.url,
-                    customName = "$baseName.${formatOption.ext}",
-                    workerCount = workerCount,
-                    wifiOnly = wifiOnly,
-                    startImmediately = startImmediately,
-                    probed = probe,
-                    subfolder = subfolderName
+                    finalUrl = entry.url,
+                    statusCode = 200,
+                    rttMs = 0L,
+                    contentLength = null,
+                    supportsRange = false,
+                    etag = null,
+                    lastModified = null,
+                    contentType = "social/${SocialUrlClassifier.detectPlatformLabel(entry.url).lowercase()}",
+                    suggestedFilename = "$baseName.${formatOption.ext}",
+                    isTls = entry.url.startsWith("https://", true),
+                    isSocialMedia = true,
+                    socialPlatform = SocialUrlClassifier.detectPlatformLabel(entry.url),
+                    durationSeconds = entry.durationSeconds,
+                    selectedFormatId = formatOption.id,
+                    formatOptions = listOf(formatOption)
                 )
+                created.add(
+                    enqueueDownloadInternal(
+                        url = entry.url,
+                        customName = "$baseName.${formatOption.ext}",
+                        workerCount = workerCount,
+                        wifiOnly = wifiOnly,
+                        startImmediately = startImmediately,
+                        dispatchNow = false,
+                        isManual = startImmediately,
+                        probed = probe,
+                        subfolder = subfolderName
+                    )
+                )
+            }
+            if (startImmediately) {
+                dispatchQueuedIfCapacity()
+            }
+            created
+        }
+
+    suspend fun enqueueBatchUrls(
+        urls: List<String>,
+        wifiOnly: Boolean,
+        dispatchMode: Int // 0 = Paused, 1 = Sequential (One by one), 2 = Parallel (up to maxConcurrentTasks)
+    ): List<DownloadItem> = withContext(Dispatchers.IO) {
+        val cleanUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanUrls.isEmpty()) return@withContext emptyList()
+        val startQueued = dispatchMode != 0
+        val created = ArrayList<DownloadItem>(cleanUrls.size)
+        for (url in cleanUrls) {
+            val item = enqueueDownloadInternal(
+                url = url,
+                wifiOnly = wifiOnly,
+                startImmediately = startQueued,
+                dispatchNow = false,
+                isManual = startQueued
             )
+            created.add(item)
+            if (dispatchMode == 1) {
+                sequentialQueueIds.add(item.id)
+            }
+        }
+        if (startQueued) {
+            dispatchQueuedIfCapacity()
         }
         created
     }
@@ -549,17 +607,56 @@ class TransferEngine(
         clipStart: String? = null,
         clipEnd: String? = null,
         subfolder: String? = null
+    ): DownloadItem = enqueueDownloadInternal(
+        url = url,
+        customName = customName,
+        destinationTreeUri = destinationTreeUri,
+        workerCount = workerCount,
+        checksumExpected = checksumExpected,
+        checksumAlgorithm = checksumAlgorithm,
+        wifiOnly = wifiOnly,
+        priority = priority,
+        startImmediately = startImmediately,
+        dispatchNow = startImmediately,
+        isManual = startImmediately,
+        probed = probed,
+        clipStart = clipStart,
+        clipEnd = clipEnd,
+        subfolder = subfolder
+    )
+
+    private suspend fun enqueueDownloadInternal(
+        url: String,
+        customName: String? = null,
+        destinationTreeUri: String? = null,
+        workerCount: Int = settings.state.value.defaultThreadsPerTask,
+        checksumExpected: String? = null,
+        checksumAlgorithm: String = "SHA-256",
+        wifiOnly: Boolean = false,
+        priority: Int = 1,
+        startImmediately: Boolean = true,
+        dispatchNow: Boolean = true,
+        isManual: Boolean = true,
+        probed: ProbeMetadata? = null,
+        clipStart: String? = null,
+        clipEnd: String? = null,
+        subfolder: String? = null
     ): DownloadItem = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val cleanSourceUrl = (FormatUtils.extractFirstDownloadableUrl(url) ?: url).trim()
-        val isTorrent = TorrentUrlClassifier.isTorrentTask(cleanSourceUrl, probed?.contentType, null)
+        val rawSourceUrl = (FormatUtils.extractFirstDownloadableUrl(url) ?: url).trim()
+        val isTorrent = TorrentUrlClassifier.isTorrentTask(rawSourceUrl, probed?.contentType, null)
+        val cleanSourceUrl = if (isTorrent && rawSourceUrl.startsWith("content://", ignoreCase = true)) {
+            cacheLocalTorrentUri(id, Uri.parse(rawSourceUrl)) ?: rawSourceUrl
+        } else {
+            rawSourceUrl
+        }
         val displayName = customName?.trim()?.takeIf { it.isNotEmpty() }?.let(FormatUtils::sanitizeFilename)
             ?: probed?.suggestedFilename
-            ?: if (TorrentUrlClassifier.isMagnetUri(cleanSourceUrl)) {
-                TorrentUrlClassifier.extractDisplayNameFromMagnet(cleanSourceUrl)
+            ?: if (TorrentUrlClassifier.isMagnetUri(rawSourceUrl)) {
+                TorrentUrlClassifier.extractDisplayNameFromMagnet(rawSourceUrl)
             } else {
-                FormatUtils.extractFilenameFromUrl(cleanSourceUrl)
+                FormatUtils.extractFilenameFromUrl(rawSourceUrl)
             }
         val effectiveDest = destinationTreeUri ?: settings.state.value.defaultSafTreeUri
 
@@ -590,7 +687,7 @@ class TransferEngine(
             id = id,
             sourceUrl = cleanSourceUrl,
             displayName = normalizedName,
-            state = if (startImmediately) DownloadStatus.PROBING.name else DownloadStatus.QUEUED.name,
+            state = if (startImmediately) DownloadStatus.QUEUED.name else DownloadStatus.PAUSED.name,
             expectedBytes = probed?.contentLength,
             downloadedBytes = 0L,
             etag = probed?.etag,
@@ -611,7 +708,8 @@ class TransferEngine(
             wifiOnly = wifiOnly,
             credentialRef = encodedCredRef,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            elapsedMs = 0L
         )
         downloadDao.insertOrUpdate(entity)
         if (probed != null && probed.rttMs > 0L) {
@@ -626,12 +724,20 @@ class TransferEngine(
             message = "Created transfer '${displayName}' (workers=${entity.workerCount}, wifiOnly=$wifiOnly)."
         )
         if (startImmediately) {
-            startDownload(id)
-        } else {
-            dispatchQueuedIfCapacity()
+            if (isManual) manualStartIds.add(id)
+            if (dispatchNow) dispatchQueuedIfCapacity()
         }
         entity.toDomain()
     }
+
+    private fun cacheLocalTorrentUri(downloadId: String, uri: Uri): String? = runCatching {
+        torrentsCacheDir.mkdirs()
+        val destFile = File(torrentsCacheDir, "$downloadId.torrent")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            destFile.outputStream().use { output -> input.copyTo(output) }
+        } ?: return null
+        if (destFile.isFile && destFile.length() > 0L) Uri.fromFile(destFile).toString() else null
+    }.getOrNull()
 
     private fun taskMutexFor(downloadId: String): Mutex =
         taskMutexes.computeIfAbsent(downloadId) { Mutex() }
@@ -683,6 +789,7 @@ class TransferEngine(
                 probeCache.remove(item.sourceUrl)
                 socialExtractor.invalidateCache(item.sourceUrl)
             }
+            manualStartIds.add(downloadId)
             if (activeJobs[downloadId]?.isActive != true || cancelFlags[downloadId]?.get() == true) {
                 downloadDao.updateState(downloadId, DownloadStatus.PROBING.name)
             }
@@ -706,6 +813,7 @@ class TransferEngine(
             probeCache.remove(entity.sourceUrl)
             socialExtractor.invalidateCache(entity.sourceUrl)
             val isSocial = SocialUrlClassifier.isSocialTask(entity.sourceUrl, entity.contentType, entity.credentialRef)
+            val now = System.currentTimeMillis()
             downloadDao.insertOrUpdate(
                 entity.copy(
                     downloadedBytes = 0L,
@@ -718,12 +826,15 @@ class TransferEngine(
                     errorCode = null,
                     errorMessage = null,
                     retryCount = 0,
+                    createdAt = now,
                     completedAt = null,
+                    elapsedMs = 0L,
                     workerCount = settings.state.value.defaultThreadsPerTask.coerceIn(1, 16),
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = now
                 )
             )
             clearLiveTelemetry(downloadId)
+            manualStartIds.add(downloadId)
             logEvent(
                 downloadId = downloadId,
                 taskLabel = entity.displayName,
@@ -737,22 +848,33 @@ class TransferEngine(
     }
 
     fun resumeOrStartFromJob(downloadId: String, onComplete: () -> Unit) {
-        scope.launch {
+        val job = scope.launch {
             try {
                 val item = downloadDao.getById(downloadId) ?: return@launch
                 val status = item.statusOrDefault()
-                if (status == DownloadStatus.COMPLETED || status == DownloadStatus.CANCELED || status == DownloadStatus.PAUSED) {
+                if (status == DownloadStatus.COMPLETED ||
+                    status == DownloadStatus.CANCELED ||
+                    status == DownloadStatus.PAUSED ||
+                    status == DownloadStatus.CONFLICT
+                ) {
+                    return@launch
+                }
+                if (activeJobs[downloadId]?.isActive == true && cancelFlags[downloadId]?.get() != true) {
                     return@launch
                 }
                 val cancelFlag = AtomicBoolean(false)
                 cancelFlags[downloadId] = cancelFlag
+                DownloadForegroundService.ensureRunning(context, downloadId)
                 taskMutexFor(downloadId).withLock {
-                    runTransferLifecycle(downloadId, cancelFlag)
+                    if (!cancelFlag.get()) {
+                        runTransferLifecycle(downloadId, cancelFlag)
+                    }
                 }
             } finally {
                 onComplete()
             }
         }
+        activeJobs[downloadId] = job
     }
 
     fun pauseDownload(downloadId: String) {
@@ -807,15 +929,10 @@ class TransferEngine(
 
     fun resumeAllPaused() {
         scope.launch {
-            val all = downloadDao.getAllDownloadsOnce()
-            val targets = all.filter {
-                it.state == DownloadStatus.PAUSED.name ||
-                    it.state == DownloadStatus.QUEUED.name ||
-                    it.state == DownloadStatus.RETRY_WAIT.name
-            }
-            for (item in targets) {
-                startDownload(item.id)
-            }
+            downloadDao.queuePausedAndRetryWait()
+            val queued = downloadDao.getInFlightOrQueued().filter { it.state == DownloadStatus.QUEUED.name }
+            queued.forEach { manualStartIds.add(it.id) }
+            dispatchQueuedIfCapacity(manualDispatch = true)
             FetchBirdWidgetProvider.requestUpdate(context, force = true)
             FetchBirdTileService.requestListeningState(context)
         }
@@ -823,12 +940,19 @@ class TransferEngine(
 
     fun startQueue() {
         scope.launch {
-            dispatchQueuedIfCapacity(forceAll = false)
+            downloadDao.queuePausedAndRetryWait()
+            val queued = downloadDao.getInFlightOrQueued().filter { it.state == DownloadStatus.QUEUED.name }
+            queued.forEach { manualStartIds.add(it.id) }
+            dispatchQueuedIfCapacity(manualDispatch = true)
+            FetchBirdWidgetProvider.requestUpdate(context, force = true)
+            FetchBirdTileService.requestListeningState(context)
         }
     }
 
     fun cancelDownload(downloadId: String, deletePartial: Boolean = false) {
         cancelFlags[downloadId]?.set(true)
+        sequentialQueueIds.remove(downloadId)
+        manualStartIds.remove(downloadId)
         socialExtractor.cancelProcess(downloadId)
         torrentEngine.cancelProcess(downloadId)
         activeJobs[downloadId]?.cancel()
@@ -841,6 +965,7 @@ class TransferEngine(
                 File(stagingDir, current.stagingKey).delete()
                 File(stagingDir, "yt_$downloadId").deleteRecursively()
                 File(stagingDir, "bt_$downloadId").deleteRecursively()
+                File(torrentsCacheDir, "$downloadId.torrent").delete()
                 segmentDao.deleteForDownload(downloadId)
             }
             logEvent(
@@ -857,6 +982,8 @@ class TransferEngine(
 
     fun deleteDownload(downloadId: String, deleteFile: Boolean = true) {
         cancelFlags[downloadId]?.set(true)
+        sequentialQueueIds.remove(downloadId)
+        manualStartIds.remove(downloadId)
         socialExtractor.cancelProcess(downloadId)
         torrentEngine.cancelProcess(downloadId)
         activeJobs[downloadId]?.cancel()
@@ -864,22 +991,7 @@ class TransferEngine(
         scope.launch {
             val current = downloadDao.getById(downloadId)
             if (current != null) {
-                File(stagingDir, current.stagingKey).delete()
-                File(stagingDir, "yt_$downloadId").deleteRecursively()
-                File(stagingDir, "bt_$downloadId").deleteRecursively()
-                if (deleteFile) {
-                    current.finalFileUri?.let { uriStr ->
-                        runCatching {
-                            val uri = Uri.parse(uriStr)
-                            if (uri.scheme == "content") {
-                                SafManager.deleteDocument(context, uri)
-                            } else if (uri.scheme == "file" && uri.path != null) {
-                                File(uri.path!!).delete()
-                            }
-                        }
-                    }
-                    File(localDownloadsDir, current.displayName).takeIf { it.exists() }?.delete()
-                }
+                deleteDownloadArtifacts(current, deleteFile)
             }
             downloadDao.deleteById(downloadId)
             clearLiveTelemetry(downloadId)
@@ -894,6 +1006,8 @@ class TransferEngine(
         if (ids.isEmpty()) return
         ids.forEach { downloadId ->
             cancelFlags[downloadId]?.set(true)
+            sequentialQueueIds.remove(downloadId)
+            manualStartIds.remove(downloadId)
             socialExtractor.cancelProcess(downloadId)
             torrentEngine.cancelProcess(downloadId)
             activeJobs[downloadId]?.cancel()
@@ -903,28 +1017,43 @@ class TransferEngine(
             ids.forEach { downloadId ->
                 val current = downloadDao.getById(downloadId)
                 if (current != null) {
-                    File(stagingDir, current.stagingKey).delete()
-                    File(stagingDir, "yt_$downloadId").deleteRecursively()
-                    File(stagingDir, "bt_$downloadId").deleteRecursively()
-                    if (deleteFile) {
-                        current.finalFileUri?.let { uriStr ->
-                            runCatching {
-                                val uri = Uri.parse(uriStr)
-                                if (uri.scheme == "content") {
-                                    SafManager.deleteDocument(context, uri)
-                                } else if (uri.scheme == "file" && uri.path != null) {
-                                    File(uri.path!!).delete()
-                                }
-                            }
-                        }
-                        File(localDownloadsDir, current.displayName).takeIf { it.exists() }?.delete()
-                    }
+                    deleteDownloadArtifacts(current, deleteFile)
                 }
                 downloadDao.deleteById(downloadId)
                 clearLiveTelemetry(downloadId)
             }
             if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
                 peakAggregateSpeed.value = 0L
+            }
+        }
+    }
+
+    private fun deleteDownloadArtifacts(current: DownloadEntity, deleteFile: Boolean) {
+        File(stagingDir, current.stagingKey).delete()
+        File(stagingDir, "yt_${current.id}").deleteRecursively()
+        File(stagingDir, "bt_${current.id}").deleteRecursively()
+        File(torrentsCacheDir, "${current.id}.torrent").delete()
+        if (deleteFile) {
+            current.finalFileUri?.let { uriStr ->
+                runCatching {
+                    val uri = Uri.parse(uriStr)
+                    if (uri.scheme == "content") {
+                        SafManager.deleteDocument(context, uri)
+                    } else if (uri.scheme == "file" && uri.path != null) {
+                        File(uri.path!!).delete()
+                    }
+                }
+            }
+            File(localDownloadsDir, current.displayName).takeIf { it.exists() }?.delete()
+            File(localDownloadsDir, "${current.displayName}.sha256").takeIf { it.exists() }?.delete()
+            val subfolder = resolveTargetSubfolder(current)
+            val treeUriStr = current.destinationUri ?: settings.state.value.defaultSafTreeUri
+            val treeUri = treeUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (treeUri != null && SafManager.isPermissionGranted(context, treeUri)) {
+                SafManager.findExistingFile(context, treeUri, "${current.displayName}.sha256", subfolder)?.delete()
+                SafManager.findExistingFile(context, treeUri, "${current.displayName}.sha256.txt", subfolder)?.delete()
+            } else {
+                SafManager.deletePublicDownloadSidecar(context, current.displayName, subfolder)
             }
         }
     }
@@ -994,26 +1123,94 @@ class TransferEngine(
         }
     }
 
-    private suspend fun dispatchQueuedIfCapacity(forceAll: Boolean = false) {
+    private val activeRunStartedAt = ConcurrentHashMap<String, Long>()
+
+    private fun consumeElapsedDeltaMs(downloadId: String): Long {
+        val startedAt = activeRunStartedAt.remove(downloadId) ?: return 0L
+        return (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+    }
+
+    private suspend fun observeNetworkRecovery() {
+        networkMonitor.status
+            .distinctUntilChangedBy { listOf(it.isConnected, it.isWifi, it.isMetered, it.isVpn) }
+            .collect { net ->
+                if (!net.isConnected) return@collect
+                val all = runCatching { downloadDao.getAllDownloadsOnce() }.getOrDefault(emptyList())
+                val recoverable = all.filter {
+                    it.state == DownloadStatus.RETRY_WAIT.name &&
+                        (it.errorCode == "ERR_OFFLINE" ||
+                            (it.errorCode == "WAIT_WIFI" && net.isWifi) ||
+                            (it.errorCode == "WAIT_WIFI_LARGE" && net.isWifi) ||
+                            (it.errorCode == "WAIT_WIFI_SSID" && net.isWifi) ||
+                            (it.errorCode == "WAIT_VPN" && net.isVpn) ||
+                            (it.errorCode == "WAIT_SCHEDULE") ||
+                            (it.errorCode == "WAIT_BATTERY") ||
+                            (it.errorCode == "WAIT_CHARGING"))
+                }
+                if (recoverable.isNotEmpty()) {
+                    recoverable.forEach { item ->
+                        downloadDao.updateState(item.id, DownloadStatus.QUEUED.name)
+                    }
+                    dispatchQueuedIfCapacity()
+                }
+            }
+    }
+
+    private suspend fun dispatchQueuedIfCapacity(manualDispatch: Boolean = false) {
         queueMutex.withLock {
-            val maxTasks = settings.state.value.maxConcurrentTasks
+            val currentSettings = settings.state.value
+            if (!manualDispatch && !currentSettings.autoScheduleEnabled) return
+            val maxTasks = currentSettings.maxConcurrentTasks
             val all = downloadDao.getInFlightOrQueued()
-            val runningCount = all.count {
+            val runningOrProbing = all.filter {
                 it.state == DownloadStatus.RUNNING.name || it.state == DownloadStatus.PROBING.name
             }
-            val slots = if (forceAll) Int.MAX_VALUE else (maxTasks - runningCount).coerceAtLeast(0)
+            val runningSeqCount = runningOrProbing.count { it.id in sequentialQueueIds }
+            val slots = (maxTasks - runningOrProbing.size).coerceAtLeast(0)
             if (slots <= 0) return
+
             val net = networkMonitor.status.value
+            val conditions = SchedulePolicyEvaluator.readDeviceConditions(context, net)
             val queued = all.filter { it.state == DownloadStatus.QUEUED.name }
             var started = 0
+            var seqStartedInPass = false
             for (item in queued) {
                 if (started >= slots) break
-                if (item.wifiOnly && !net.isWifi) continue
-                if (settings.state.value.pauseQueueOnCellular && net.isMetered && !net.isWifi) continue
+                val isSeq = item.id in sequentialQueueIds
+                if (isSeq && (runningSeqCount > 0 || seqStartedInPass)) continue
+                val isManual = item.id in manualStartIds
+                val decision = SchedulePolicyEvaluator.evaluate(
+                    settings = currentSettings,
+                    itemWifiOnly = item.wifiOnly,
+                    expectedBytes = item.expectedBytes,
+                    conditions = conditions,
+                    isManualStart = isManual
+                )
+                if (!decision.allowed) {
+                    if (decision.reasonCode != null) {
+                        deferTaskForPolicy(item, decision)
+                    }
+                    continue
+                }
+                if (isSeq) seqStartedInPass = true
                 startDownload(item.id)
                 started++
             }
         }
+    }
+
+    private suspend fun deferTaskForPolicy(entity: DownloadEntity, decision: ScheduleDecision) {
+        val code = decision.reasonCode ?: "WAIT_POLICY"
+        val msg = decision.reasonMessage ?: "Waiting for schedule/network condition."
+        markFailed(entity, code, msg, DownloadStatus.RETRY_WAIT)
+        logEvent(entity.id, entity.displayName, EventLevel.WARN, "JobScheduler UIDT", code, msg)
+        DownloadJobScheduler.scheduleDownloadJob(
+            context = context,
+            downloadId = entity.id,
+            requiresUnmeteredNetwork = decision.requireUnmetered,
+            requiresCharging = decision.requireCharging,
+            minLatencyMs = decision.minDelayMs
+        )
     }
 
     private suspend fun runTransferLifecycle(downloadId: String, cancelFlag: AtomicBoolean) {
@@ -1022,17 +1219,23 @@ class TransferEngine(
         if (initialStatus == DownloadStatus.COMPLETED || initialStatus == DownloadStatus.CANCELED || initialStatus == DownloadStatus.CONFLICT) {
             return
         }
+        val isManualStart = manualStartIds.remove(downloadId)
+        activeRunStartedAt[downloadId] = System.currentTimeMillis()
         try {
             networkMonitor.refresh()
             val netStatus = networkMonitor.status.value
-            if (!netStatus.isConnected) {
-                markFailed(entity, "ERR_OFFLINE", "No active network connection. Queued for retry.", DownloadStatus.RETRY_WAIT)
-                return
-            }
-            if ((entity.wifiOnly || settings.state.value.pauseQueueOnCellular) && !netStatus.isWifi && netStatus.isMetered) {
-                downloadDao.updateState(downloadId, DownloadStatus.PAUSED.name)
-                logEvent(downloadId, entity.displayName, EventLevel.WARN, "JobScheduler UIDT", "WAIT_WIFI", "Paused on metered cellular connection; scheduling UIDT Wi-Fi job.")
-                DownloadJobScheduler.scheduleDownloadJob(context, downloadId, requiresUnmeteredNetwork = true)
+            val currentSettings = settings.state.value
+            val conditions = SchedulePolicyEvaluator.readDeviceConditions(context, netStatus)
+            val initialDecision = SchedulePolicyEvaluator.evaluate(
+                settings = currentSettings,
+                itemWifiOnly = entity.wifiOnly,
+                expectedBytes = entity.expectedBytes,
+                conditions = conditions,
+                isManualStart = isManualStart
+            )
+            thermalThrottleActive.set(initialDecision.thermalThrottle)
+            if (!initialDecision.allowed) {
+                deferTaskForPolicy(entity, initialDecision)
                 return
             }
 
@@ -1074,6 +1277,25 @@ class TransferEngine(
             }
 
             val totalBytes = meta.contentLength ?: entity.expectedBytes
+            if (totalBytes != null) {
+                networkMonitor.refresh()
+                val postProbeNet = networkMonitor.status.value
+                val postProbeCond = SchedulePolicyEvaluator.readDeviceConditions(context, postProbeNet)
+                val postProbeDecision = SchedulePolicyEvaluator.evaluate(
+                    settings = settings.state.value,
+                    itemWifiOnly = entity.wifiOnly,
+                    expectedBytes = totalBytes,
+                    conditions = postProbeCond,
+                    isManualStart = isManualStart
+                )
+                thermalThrottleActive.set(postProbeDecision.thermalThrottle)
+                if (!postProbeDecision.allowed) {
+                    val updatedWithSize = entity.copy(expectedBytes = totalBytes, updatedAt = System.currentTimeMillis())
+                    downloadDao.insertOrUpdate(updatedWithSize)
+                    deferTaskForPolicy(updatedWithSize, postProbeDecision)
+                    return
+                }
+            }
             if (totalBytes != null && !checkRustStorageCapacity(totalBytes)) {
                 markFailed(entity, "ERR_DISK_FULL", "Insufficient device storage for ${FormatUtils.formatBytes(totalBytes)}.")
                 return
@@ -1157,6 +1379,11 @@ class TransferEngine(
             }
         } finally {
             withContext(NonCancellable) {
+                val delta = consumeElapsedDeltaMs(downloadId)
+                if (delta > 0L) {
+                    runCatching { downloadDao.addElapsedMs(downloadId, delta) }
+                }
+                sequentialQueueIds.remove(downloadId)
                 val runningJob = currentCoroutineContext()[Job]
                 if (runningJob != null) {
                     activeJobs.remove(downloadId, runningJob)
@@ -1435,7 +1662,7 @@ class TransferEngine(
                                     lastPersistBytes = cursor
                                     lastPersistAt = now
                                 }
-                                applyRateLimitIfConfigured(read)
+                                applyRateLimitIfConfigured(read) { cancelFlag.get() }
                             }
                             runCatching { raf.fd.sync() }
                         }
@@ -1578,7 +1805,7 @@ class TransferEngine(
                             lastUiUpdate = now
                             bytesSinceUi = 0L
                         }
-                        applyRateLimitIfConfigured(read)
+                        applyRateLimitIfConfigured(read) { cancelFlag.get() }
                     }
                     fos.flush()
                     runCatching { fos.fd.sync() }
@@ -1686,8 +1913,8 @@ class TransferEngine(
         } catch (t: Throwable) {
             if (cancelFlag.get()) {
                 withContext(NonCancellable) {
-                    val partialBytes = workDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
-                    downloadDao.updateProgress(updatedEntity.id, partialBytes, expectedSize)
+                    val partialBytes = socialExtractor.getWorkDirBytes(workDir)
+                    downloadDao.updateProgress(updatedEntity.id, partialBytes, resolvedTotal ?: expectedSize)
                     downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
                 }
                 return
@@ -1900,18 +2127,28 @@ class TransferEngine(
         finalizeCompletion(updatedEntity, "$rootFolder (${outputs.size} files)", firstUri, totalCommitted)
     }
 
+    private fun resolveTargetSubfolder(
+        entity: DownloadEntity,
+        explicitSubfolder: String? = null
+    ): String? {
+        if (!explicitSubfolder.isNullOrBlank()) return explicitSubfolder
+        val taskOpts = SocialUrlClassifier.decodeTaskOptions(entity.credentialRef)
+        if (!taskOpts.subfolder.isNullOrBlank()) return taskOpts.subfolder
+        val mime = SafManager.resolveMimeType(entity.displayName, entity.contentType)
+        return if (settings.state.value.autoCategorizeByType) {
+            SafManager.resolveCategorySubfolder(entity.displayName, mime)
+        } else {
+            null
+        }
+    }
+
     private suspend fun commitStagedToDestination(
         entity: DownloadEntity,
         stagingFile: File,
         explicitSubfolder: String? = null
     ) {
         downloadDao.updateState(entity.id, DownloadStatus.COMMITTING.name)
-        val mime = SafManager.resolveMimeType(entity.displayName, entity.contentType)
-        val targetSubfolder = explicitSubfolder ?: if (settings.state.value.autoCategorizeByType) {
-            SafManager.resolveCategorySubfolder(entity.displayName, mime)
-        } else {
-            null
-        }
+        val targetSubfolder = resolveTargetSubfolder(entity, explicitSubfolder)
         val treeUriStr = entity.destinationUri ?: settings.state.value.defaultSafTreeUri
         if (!treeUriStr.isNullOrBlank()) {
             val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull()
@@ -2007,32 +2244,35 @@ class TransferEngine(
             return@withContext
         }
         val treeUri = newTreeUri ?: entity.destinationUri?.let { Uri.parse(it) } ?: return@withContext
+        val targetSubfolder = resolveTargetSubfolder(entity)
         when (policy) {
             ConflictPolicy.AUTO_RENAME -> {
-                val existingNames = SafManager.listExistingNames(context, treeUri)
+                val existingNames = SafManager.listExistingNames(context, treeUri, targetSubfolder)
                 val renamed = FormatUtils.nextAutoRenameFilename(entity.displayName, existingNames)
-                commitToSafTree(entity, stagingFile, treeUri, renamed)
+                commitToSafTree(entity, stagingFile, treeUri, renamed, targetSubfolder)
             }
             ConflictPolicy.OVERWRITE -> {
-                SafManager.findExistingFile(context, treeUri, entity.displayName)?.delete()
-                commitToSafTree(entity, stagingFile, treeUri, entity.displayName)
+                SafManager.findExistingFile(context, treeUri, entity.displayName, targetSubfolder)?.delete()
+                commitToSafTree(entity, stagingFile, treeUri, entity.displayName, targetSubfolder)
             }
             ConflictPolicy.DEDUPLICATE -> {
-                val existing = SafManager.findExistingFile(context, treeUri, entity.displayName)
+                val existing = SafManager.findExistingFile(context, treeUri, entity.displayName, targetSubfolder)
                 val existingBytes = existing?.length() ?: -1L
                 if (existingBytes == stagingFile.length()) {
                     stagingFile.delete()
                     finalizeCompletion(entity, entity.displayName, existing?.uri?.toString(), existingBytes)
                 } else {
-                    val existingNames = SafManager.listExistingNames(context, treeUri)
+                    val existingNames = SafManager.listExistingNames(context, treeUri, targetSubfolder)
                     val renamed = FormatUtils.nextAutoRenameFilename(entity.displayName, existingNames)
-                    commitToSafTree(entity, stagingFile, treeUri, renamed)
+                    commitToSafTree(entity, stagingFile, treeUri, renamed, targetSubfolder)
                 }
             }
             ConflictPolicy.REPICK_SAF -> {
                 if (newTreeUri != null) {
                     SafManager.persistUriPermission(context, newTreeUri)
-                    commitToSafTree(entity.copy(destinationUri = newTreeUri.toString()), stagingFile, newTreeUri, entity.displayName)
+                    val existingNames = SafManager.listExistingNames(context, newTreeUri, targetSubfolder)
+                    val safeName = FormatUtils.nextAutoRenameFilename(entity.displayName, existingNames)
+                    commitToSafTree(entity.copy(destinationUri = newTreeUri.toString()), stagingFile, newTreeUri, safeName, targetSubfolder)
                 }
             }
         }
@@ -2077,6 +2317,10 @@ class TransferEngine(
     private suspend fun finalizeCompletion(entity: DownloadEntity, finalName: String, finalUri: String?, bytes: Long) {
         val now = System.currentTimeMillis()
         val latest = downloadDao.getById(entity.id) ?: entity
+        val deltaMs = consumeElapsedDeltaMs(entity.id)
+        val totalElapsed = (latest.elapsedMs + deltaMs).coerceAtLeast(1L)
+        sequentialQueueIds.remove(entity.id)
+        manualStartIds.remove(entity.id)
         DownloadJobScheduler.cancelDownloadJob(context, entity.id)
         downloadDao.insertOrUpdate(
             latest.copy(
@@ -2088,6 +2332,7 @@ class TransferEngine(
                 errorCode = null,
                 errorMessage = null,
                 completedAt = now,
+                elapsedMs = totalElapsed,
                 updatedAt = now
             )
         )
@@ -2169,6 +2414,7 @@ class TransferEngine(
         }
         val mergedHeaders = (_customHeaders.value + payload.customHeaders).distinctBy { it.id }
         _customHeaders.value = mergedHeaders
+        persistCustomHeaders(mergedHeaders)
         logEvent(
             "system",
             "backup",
@@ -2222,12 +2468,13 @@ class TransferEngine(
 
     fun saveCredential(host: String, realm: String, scheme: String, secretPayload: String) {
         scope.launch {
+            val cleanHost = host.trim().lowercase()
             val encrypted = authVault.encryptString(secretPayload)
             val now = System.currentTimeMillis()
             authDao.upsert(
                 AuthCredentialEntity(
-                    id = "${host.lowercase()}|$realm",
-                    host = host.lowercase(),
+                    id = "$cleanHost|$realm",
+                    host = cleanHost,
                     realm = realm,
                     scheme = scheme,
                     encryptedSecret = encrypted,
@@ -2235,29 +2482,126 @@ class TransferEngine(
                     updatedAt = now
                 )
             )
-            logEvent("auth", host, EventLevel.INFO, "HTTP/TLS", "KEYSTORE_CRED_SAVED", "Encrypted credential saved in Android Keystore for $host.")
+            formatAuthorizationHeader(scheme, secretPayload)?.let { authHeaderCache[cleanHost] = it }
+            probeCache.keys.filter { FormatUtils.extractHost(it).equals(cleanHost, ignoreCase = true) }
+                .forEach { probeCache.remove(it) }
+            logEvent("auth", cleanHost, EventLevel.INFO, "HTTP/TLS", "KEYSTORE_CRED_SAVED", "Encrypted credential saved in Android Keystore for $cleanHost.")
         }
     }
 
     fun purgeDomainSecrets(host: String) {
         scope.launch {
-            authDao.deleteByHost(host.lowercase())
-            cookieStore.removeForDomain(host)
-            _customHeaders.value = _customHeaders.value.filterNot { it.host.equals(host, ignoreCase = true) }
-            logEvent("auth", host, EventLevel.WARN, "HTTP/TLS", "DOMAIN_SECRETS_PURGED", "Revoked & purged credentials, cookies, and custom headers for $host.")
+            val cleanHost = host.trim().lowercase()
+            authDao.deleteByHost(cleanHost)
+            authHeaderCache.remove(cleanHost)
+            cookieStore.removeForDomain(cleanHost)
+            val updatedHeaders = _customHeaders.value.filterNot { it.host.equals(cleanHost, ignoreCase = true) }
+            _customHeaders.value = updatedHeaders
+            persistCustomHeaders(updatedHeaders)
+            persistCookies()
+            probeCache.keys.filter { FormatUtils.extractHost(it).equals(cleanHost, ignoreCase = true) }
+                .forEach { probeCache.remove(it) }
+            logEvent("auth", cleanHost, EventLevel.WARN, "HTTP/TLS", "DOMAIN_SECRETS_PURGED", "Revoked & purged credentials, cookies, and custom headers for $cleanHost.")
         }
     }
 
     fun addCustomHeader(entry: CustomHeaderEntry) {
-        _customHeaders.value = _customHeaders.value + entry
+        val next = _customHeaders.value + entry
+        _customHeaders.value = next
+        scope.launch { persistCustomHeaders(next) }
     }
 
     fun removeCustomHeader(id: String) {
-        _customHeaders.value = _customHeaders.value.filterNot { it.id == id }
+        val next = _customHeaders.value.filterNot { it.id == id }
+        _customHeaders.value = next
+        scope.launch { persistCustomHeaders(next) }
     }
 
     fun addCookie(cookie: ScopedCookie) {
         cookieStore.add(cookie)
+        scope.launch { persistCookies() }
+    }
+
+    private suspend fun loadPersistedSecurityState() {
+        runCatching {
+            val rawEnc = settingDao.get("custom_headers_enc")?.valueJson
+            if (!rawEnc.isNullOrBlank()) {
+                val json = authVault.decryptString(rawEnc)
+                val arr = JSONArray(json)
+                val loaded = ArrayList<CustomHeaderEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "")
+                    if (name.isBlank()) continue
+                    loaded.add(
+                        CustomHeaderEntry(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            host = obj.optString("host", "*"),
+                            name = name,
+                            value = obj.optString("value", ""),
+                            isSecret = obj.optBoolean("isSecret", true),
+                            originLocked = obj.optBoolean("originLocked", true),
+                            isSpoofRule = obj.optBoolean("isSpoofRule", false)
+                        )
+                    )
+                }
+                _customHeaders.value = loaded
+            }
+        }
+        runCatching {
+            val cookiesEnc = settingDao.get("scoped_cookies_enc")?.valueJson
+            if (!cookiesEnc.isNullOrBlank()) {
+                cookieStore.loadFromJson(authVault.decryptString(cookiesEnc))
+            }
+        }
+    }
+
+    private suspend fun persistCustomHeaders(headers: List<CustomHeaderEntry>) {
+        runCatching {
+            val arr = JSONArray()
+            for (h in headers) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", h.id)
+                        put("host", h.host)
+                        put("name", h.name)
+                        put("value", h.value)
+                        put("isSecret", h.isSecret)
+                        put("originLocked", h.originLocked)
+                        put("isSpoofRule", h.isSpoofRule)
+                    }
+                )
+            }
+            val encrypted = authVault.encryptString(arr.toString())
+            settingDao.put(SettingEntity("custom_headers_enc", encrypted))
+        }
+    }
+
+    private suspend fun persistCookies() {
+        runCatching {
+            val encrypted = authVault.encryptString(cookieStore.toJson())
+            settingDao.put(SettingEntity("scoped_cookies_enc", encrypted))
+        }
+    }
+
+    private fun formatAuthorizationHeader(scheme: String, secretPayload: String): String? {
+        val cleanSecret = secretPayload.trim()
+        if (cleanSecret.isEmpty() || cleanSecret == ":") return null
+        return when {
+            scheme.equals("Bearer", ignoreCase = true) -> {
+                if (cleanSecret.startsWith("Bearer ", ignoreCase = true)) cleanSecret else "Bearer $cleanSecret"
+            }
+            scheme.equals("Basic", ignoreCase = true) -> {
+                if (cleanSecret.startsWith("Basic ", ignoreCase = true)) {
+                    cleanSecret
+                } else {
+                    val encoded = Base64.getEncoder().encodeToString(cleanSecret.toByteArray(Charsets.UTF_8))
+                    "Basic $encoded"
+                }
+            }
+            scheme.isNotBlank() -> "$scheme $cleanSecret"
+            else -> cleanSecret
+        }
     }
 
     fun recordSniffedMedia(item: SniffedMediaItem) {
@@ -2287,10 +2631,23 @@ class TransferEngine(
 
         ZipOutputStream(FileOutputStream(outFile)).use { zos ->
             zos.putNextEntry(ZipEntry("events_redacted.json"))
-            val jsonLines = events.joinToString(",\n", "[\n", "\n]") { ev ->
-                val raw = """{"id":${ev.id},"ts":${ev.occurredAt},"level":"${ev.level}","domain":"${ev.domain}","type":"${ev.eventType}","code":"${ev.errorCode ?: ""}","msg":"${ev.messageRedacted.replace("\"", "'")}"}"""
-                DiagnosticsRedactor.redact(raw, redactTokens, maskIpsAndSigs, anonymizePaths)
+            val records = events.map { ev ->
+                DiagnosticsRedactor.RedactedEventRecord(
+                    id = ev.id,
+                    occurredAt = ev.occurredAt,
+                    level = ev.level,
+                    domain = ev.domain,
+                    eventType = ev.eventType,
+                    errorCode = ev.errorCode,
+                    message = ev.messageRedacted
+                )
             }
+            val jsonLines = DiagnosticsRedactor.formatEventsJsonArray(
+                events = records,
+                redactTokens = redactTokens,
+                maskHostIpAndSignatures = maskIpsAndSigs,
+                anonymizePaths = anonymizePaths
+            )
             zos.write(jsonLines.toByteArray())
             zos.closeEntry()
 
@@ -2313,10 +2670,23 @@ class TransferEngine(
         anonymizePaths: Boolean
     ): String = withContext(Dispatchers.IO) {
         val events = eventDao.getAllEvents()
-        events.joinToString(",\n", "[\n", "\n]") { ev ->
-            val raw = """  {"id":${ev.id},"ts":${ev.occurredAt},"level":"${ev.level}","domain":"${ev.domain}","type":"${ev.eventType}","msg":"${ev.messageRedacted.replace("\"", "'")}"}"""
-            DiagnosticsRedactor.redact(raw, redactTokens, maskIpsAndSigs, anonymizePaths)
+        val records = events.map { ev ->
+            DiagnosticsRedactor.RedactedEventRecord(
+                id = ev.id,
+                occurredAt = ev.occurredAt,
+                level = ev.level,
+                domain = ev.domain,
+                eventType = ev.eventType,
+                errorCode = ev.errorCode,
+                message = ev.messageRedacted
+            )
         }
+        DiagnosticsRedactor.formatEventsJsonArray(
+            events = records,
+            redactTokens = redactTokens,
+            maskHostIpAndSignatures = maskIpsAndSigs,
+            anonymizePaths = anonymizePaths
+        )
     }
 
     suspend fun logEvent(
@@ -2370,28 +2740,63 @@ class TransferEngine(
         liveTelemetry.value = next
     }
 
-    private suspend fun applyRateLimitIfConfigured(bytesJustRead: Int) {
-        val limit = settings.state.value.speedLimitBytesPerSec
-        if (limit > 0L && bytesJustRead > 0) {
-            val sleepMs = (bytesJustRead * 1000L) / limit
-            if (sleepMs in 1L..500L) delay(sleepMs)
+    private suspend fun applyRateLimitIfConfigured(
+        bytesJustRead: Int,
+        isCancelled: () -> Boolean = { false }
+    ) {
+        val configuredLimit = settings.state.value.speedLimitBytesPerSec
+        val effectiveLimit = if (thermalThrottleActive.get()) {
+            val thermalCap = 2L * 1024L * 1024L
+            if (configuredLimit > 0L) minOf(configuredLimit, thermalCap) else thermalCap
+        } else {
+            configuredLimit
+        }
+        if (effectiveLimit > 0L && bytesJustRead > 0) {
+            globalRateLimiter.acquire(bytesJustRead, effectiveLimit, isCancelled)
         }
     }
 
-    private fun buildHeadersForUrl(url: String, overrides: Map<String, String> = emptyMap()): Map<String, String> {
+    private suspend fun buildHeadersForUrl(url: String, overrides: Map<String, String> = emptyMap()): Map<String, String> {
         val uri = runCatching { URI(url) }.getOrNull()
         val host = uri?.host?.lowercase()
         val result = linkedMapOf(
-            "User-Agent" to "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 FetchBird/0.1.3",
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 FetchBird/0.1.7",
             "Connection" to "keep-alive"
         )
         if (host != null) {
             for (h in _customHeaders.value) {
-                if (!h.originLocked || h.host.equals(host, ignoreCase = true)) {
+                if (!h.originLocked || h.host.equals(host, ignoreCase = true) || h.host == "*") {
                     result[h.name] = h.value
                 }
             }
-            cookieStore.getCookieHeaderValue(uri)?.let { result["Cookie"] = it }
+            if (!result.containsKey("Authorization") && !overrides.keys.any { it.equals("Authorization", ignoreCase = true) }) {
+                val cachedAuth = authHeaderCache[host]
+                if (cachedAuth != null) {
+                    result["Authorization"] = cachedAuth
+                } else {
+                    val savedCred = runCatching { authDao.getByHost(host).firstOrNull() }.getOrNull()
+                    if (savedCred != null) {
+                        runCatching { authVault.decryptString(savedCred.encryptedSecret) }.getOrNull()?.let { plain ->
+                            formatAuthorizationHeader(savedCred.scheme, plain)?.let { hdr ->
+                                authHeaderCache[host] = hdr
+                                result["Authorization"] = hdr
+                            }
+                        }
+                    }
+                }
+            }
+            val cookieParts = mutableListOf<String>()
+            cookieStore.getCookieHeaderValue(uri)?.let { cookieParts.add(it) }
+            if (settings.state.value.shareBrowserCookies) {
+                runCatching { CookieManager.getInstance().getCookie(url) }
+                    .getOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { cookieParts.add(it) }
+            }
+            if (cookieParts.isNotEmpty()) {
+                result["Cookie"] = cookieParts.joinToString("; ")
+            }
         }
         result.putAll(overrides)
         return result

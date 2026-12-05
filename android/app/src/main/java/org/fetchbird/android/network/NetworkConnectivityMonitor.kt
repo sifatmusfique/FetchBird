@@ -15,6 +15,7 @@ data class NetworkStatus(
     val isConnected: Boolean = false,
     val isWifi: Boolean = false,
     val isMetered: Boolean = true,
+    val isVpn: Boolean = false,
     val transportLabel: String = "OFFLINE",
     val displayLabel: String = "Offline"
 )
@@ -77,6 +78,7 @@ class NetworkConnectivityMonitor(context: Context) {
         val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         val isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val label = when {
             !hasNet -> "OFFLINE"
@@ -96,6 +98,7 @@ class NetworkConnectivityMonitor(context: Context) {
             isConnected = hasNet,
             isWifi = isWifi || isEthernet,
             isMetered = isMetered,
+            isVpn = isVpn,
             transportLabel = label,
             displayLabel = friendlyLabel
         )

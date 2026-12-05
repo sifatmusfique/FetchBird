@@ -31,8 +31,8 @@ class FetchBirdApp : Application() {
     override fun onCreate() {
         super.onCreate()
         database = AppDatabase.getInstance(this)
-        settings = AppSettings(this)
         authVault = AuthVault()
+        settings = AppSettings(this, authVault)
         cookieStore = ScopedCookieStore()
         networkMonitor = NetworkConnectivityMonitor(this).apply { startMonitoring() }
         transferEngine = TransferEngine(

@@ -81,7 +81,8 @@ data class DownloadItem(
     val retryCountdownSec: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val elapsedMs: Long = 0L
 ) {
     val progressPercent: Int
         get() = if (totalBytes != null && totalBytes > 0) {
@@ -92,6 +93,14 @@ data class DownloadItem(
         get() = if (totalBytes != null && totalBytes > 0) {
             (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
         } else 0f
+
+    val completedDurationMs: Long?
+        get() {
+            if (status != DownloadStatus.COMPLETED) return null
+            if (elapsedMs > 0L) return elapsedMs
+            val done = completedAt ?: return null
+            return (done - createdAt).takeIf { it >= 0L }
+        }
 }
 
 @Immutable
@@ -189,14 +198,14 @@ data class PlaylistProbeResult(
 
 @Immutable
 data class ScheduleRules(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val startHour: Int = 2,
     val endHour: Int = 6,
     val activeDaysMask: Int = 0b1111111, // Mon..Sun
     val unmeteredWifiOnly: Boolean = true,
-    val ssidWhitelist: List<String> = listOf("Home_5G_Fiber", "Office_Corp"),
+    val ssidWhitelist: List<String> = emptyList(),
     val roamVpnGuard: Boolean = false,
-    val requireCharging: Boolean = true,
+    val requireCharging: Boolean = false,
     val minBatteryPercent: Int = 25,
     val thermalProtection: Boolean = true
 )

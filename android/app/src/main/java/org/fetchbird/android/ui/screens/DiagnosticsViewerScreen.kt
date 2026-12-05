@@ -317,7 +317,21 @@ fun DiagnosticsViewerScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                     ) {
-                        listOf("All Domains", "Rust Engine", "HTTP/TLS", "SAF/Storage", "JobScheduler UIDT").forEach { dom ->
+                        val domainChips = remember(events) {
+                            val coreDomains = listOf(
+                                "Rust Engine",
+                                "HTTP/TLS",
+                                "SAF/Storage",
+                                "JobScheduler UIDT",
+                                "Social Extractor",
+                                "Torrent Engine",
+                                "Archive Inspector",
+                                "Download engine"
+                            )
+                            val dynamicDomains = events.map { it.domain }.filter { it.isNotBlank() && it !in coreDomains }.distinct()
+                            listOf("All Domains") + coreDomains + dynamicDomains
+                        }
+                        domainChips.forEach { dom ->
                             val selected = selectedDomain == dom
                             val chipLabel = if (dom == "All Domains") "All components" else DiagnosticEventFormatter.formatDomain(dom)
                             Surface(
@@ -453,7 +467,18 @@ fun DiagnosticsViewerScreen(
                                     text = "Copy JSON",
                                     icon = Icons.Outlined.ContentCopy,
                                     onClick = {
-                                        val json = """{"id":${ev.id},"ts":${ev.occurredAt},"level":"${ev.level}","type":"${ev.eventType}","msg":"$displayMsg"}"""
+                                        val json = DiagnosticsRedactor.formatEventJson(
+                                            id = ev.id,
+                                            ts = ev.occurredAt,
+                                            level = ev.level.name,
+                                            domain = ev.domain,
+                                            type = ev.eventType,
+                                            code = ev.errorCode,
+                                            msg = displayMsg,
+                                            redactTokens = false,
+                                            maskHostIpAndSignatures = false,
+                                            anonymizePaths = false
+                                        )
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("Event JSON", json))
                                         Toast.makeText(context, "Event JSON copied", Toast.LENGTH_SHORT).show()

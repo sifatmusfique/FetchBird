@@ -42,6 +42,12 @@ interface DownloadDao {
     @Query("UPDATE downloads SET state = 'PAUSED', updated_at = :updatedAt WHERE state IN ('RUNNING', 'PROBING', 'RETRY_WAIT')")
     suspend fun pauseAllActive(updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE downloads SET state = 'QUEUED', updated_at = :updatedAt WHERE state IN ('PAUSED', 'RETRY_WAIT')")
+    suspend fun queuePausedAndRetryWait(updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE downloads SET elapsed_ms = elapsed_ms + :deltaMs, updated_at = :updatedAt WHERE id = :id")
+    suspend fun addElapsedMs(id: String, deltaMs: Long, updatedAt: Long = System.currentTimeMillis())
+
     @Query("DELETE FROM downloads WHERE state = 'COMPLETED' OR state = 'CANCELED'")
     suspend fun clearCompletedAndCanceled()
 

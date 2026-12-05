@@ -45,6 +45,18 @@ object FormatUtils {
         return "${hrs}h ${remMins}m"
     }
 
+    fun formatDuration(durationMs: Long): String {
+        if (durationMs < 1000L) return "<1s"
+        val totalSeconds = durationMs / 1000L
+        if (totalSeconds < 60L) return "${totalSeconds}s"
+        val mins = totalSeconds / 60L
+        val secs = totalSeconds % 60L
+        if (mins < 60L) return if (secs == 0L) "${mins}m" else "${mins}m ${secs}s"
+        val hrs = mins / 60L
+        val remMins = mins % 60L
+        return if (remMins == 0L) "${hrs}h" else "${hrs}h ${remMins}m"
+    }
+
     fun formatHour(hour24: Int): String {
         val normalized = ((hour24 % 24) + 24) % 24
         val period = if (normalized >= 12) "PM" else "AM"

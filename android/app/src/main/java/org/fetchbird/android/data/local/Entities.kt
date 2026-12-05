@@ -41,7 +41,8 @@ data class DownloadEntity(
     @ColumnInfo(name = "error_code") val errorCode: String? = null,
     @ColumnInfo(name = "error_message") val errorMessage: String? = null,
     @ColumnInfo(name = "credential_ref") val credentialRef: String? = null,
-    @ColumnInfo(name = "retry_count") val retryCount: Int = 0
+    @ColumnInfo(name = "retry_count") val retryCount: Int = 0,
+    @ColumnInfo(name = "elapsed_ms") val elapsedMs: Long = 0L
 ) {
     fun toDomain(
         speedBps: Long = 0L,
@@ -80,7 +81,8 @@ data class DownloadEntity(
             retryCountdownSec = retryCountdownSec,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            completedAt = completedAt
+            completedAt = completedAt,
+            elapsedMs = elapsedMs
         )
     }
 }

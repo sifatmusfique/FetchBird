@@ -77,6 +77,7 @@ import org.fetchbird.android.ui.theme.FetchbirdType
 fun ScheduledRulesScreen(
     initialRules: ScheduleRules,
     onSaveRules: (ScheduleRules) -> Unit,
+    onCheckRules: (ScheduleRules) -> String = { "Schedule rules ready" },
     onBack: () -> Unit
 ) {
     var rules by remember(initialRules) { mutableStateOf(initialRules) }
@@ -186,15 +187,25 @@ fun ScheduledRulesScreen(
                                     .background(FetchbirdTokens.SurfaceContainerHigh)
                             ) {
                                 val startFrac = rules.startHour / 24f
-                                val durFrac = (effectiveDuration / 24f).coerceAtMost(1f - startFrac)
+                                val firstSegFrac = (effectiveDuration / 24f).coerceAtMost(1f - startFrac)
+                                val wrapFrac = ((rules.startHour + effectiveDuration) - 24).coerceAtLeast(0) / 24f
                                 Box(
                                     modifier = Modifier
                                         .offset(x = maxWidth * startFrac)
-                                        .width(maxWidth * durFrac)
+                                        .width(maxWidth * firstSegFrac)
                                         .height(12.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(FetchbirdTokens.Primary)
                                 )
+                                if (wrapFrac > 0f && effectiveDuration < 24) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(maxWidth * wrapFrac.coerceAtMost(startFrac))
+                                            .height(12.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(FetchbirdTokens.Primary)
+                                    )
+                                }
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 listOf("00:00", "06:00", "12:00", "18:00", "24:00").forEach { t ->
@@ -401,7 +412,7 @@ fun ScheduledRulesScreen(
                     )
                     SecondaryButton(
                         text = "Check rules",
-                        onClick = { feedback = "Schedule rules ready" },
+                        onClick = { feedback = onCheckRules(rules) },
                         icon = Icons.Outlined.PlayArrow,
                         modifier = Modifier.fillMaxWidth()
                     )

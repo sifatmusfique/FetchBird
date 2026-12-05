@@ -11,6 +11,7 @@ pub mod error;
 pub mod filename;
 pub mod parallel;
 pub mod probe;
+pub mod proxy;
 pub mod rate_limit;
 pub mod redact;
 pub mod resolver;
@@ -33,6 +34,7 @@ pub use parallel::{
     WorkerProgress,
 };
 pub use probe::{probe_url, probe_url_with_options, HttpProbe};
+pub use proxy::{ProxyConfig, ProxyScheme};
 pub use rate_limit::TokenBucketRateLimiter;
 pub use redact::{redact_url, redact_url_or_text};
 pub use resolver::PolicyAwareResolver;

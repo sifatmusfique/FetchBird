@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -66,10 +67,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.fetchbird.android.R
+import org.fetchbird.android.core.security.DiagnosticsRedactor
+import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.domain.model.EventLevel
@@ -97,15 +102,15 @@ import org.fetchbird.android.ui.theme.FetchbirdType
 import org.fetchbird.android.ui.util.DiagnosticEventFormatter
 import org.fetchbird.android.ui.util.FileIntentHelper
 
-private enum class ActivitySegment(val label: String) {
-    HISTORY("Download history"),
-    DIAGNOSTICS("Diagnostics")
+private enum class ActivitySegment(@StringRes val labelRes: Int) {
+    HISTORY(R.string.activity_segment_history),
+    DIAGNOSTICS(R.string.activity_segment_diagnostics)
 }
 
-private enum class HistoryFilter(val label: String) {
-    ALL("All"),
-    COMPLETED("Completed"),
-    FAILED("Failed")
+private enum class HistoryFilter(@StringRes val labelRes: Int) {
+    ALL(R.string.history_filter_all),
+    COMPLETED(R.string.history_filter_completed),
+    FAILED(R.string.history_filter_failed)
 }
 
 @Composable
@@ -118,6 +123,8 @@ fun ActivityHistoryScreen(
     onOpenDiagnostics: () -> Unit,
     onPurgeEvents: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    totalEventCount: Int = events.size,
+    settingsState: AppSettingsState = AppSettingsState(),
     onBatchDelete: (List<String>) -> Unit = { ids -> ids.forEach(onDeleteItem) }
 ) {
     val context = LocalContext.current
@@ -179,11 +186,12 @@ fun ActivityHistoryScreen(
         buckets.toList()
     }
 
-    val filterChips = remember(allHistoryItems, completedAll, failedAll) {
+    val filterLabels = HistoryFilter.entries.associateWith { stringResource(it.labelRes) }
+    val filterChips = remember(allHistoryItems, completedAll, failedAll, filterLabels) {
         listOf(
-            FilterChipItem(HistoryFilter.ALL, HistoryFilter.ALL.label, allHistoryItems.size),
-            FilterChipItem(HistoryFilter.COMPLETED, HistoryFilter.COMPLETED.label, completedAll.size),
-            FilterChipItem(HistoryFilter.FAILED, HistoryFilter.FAILED.label, failedAll.size, isAlert = true)
+            FilterChipItem(HistoryFilter.ALL, filterLabels[HistoryFilter.ALL] ?: "", allHistoryItems.size),
+            FilterChipItem(HistoryFilter.COMPLETED, filterLabels[HistoryFilter.COMPLETED] ?: "", completedAll.size),
+            FilterChipItem(HistoryFilter.FAILED, filterLabels[HistoryFilter.FAILED] ?: "", failedAll.size, isAlert = true)
         )
     }
 
@@ -212,9 +220,17 @@ fun ActivityHistoryScreen(
     if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
         val count = selectedIds.size
         ConfirmationDialog(
-            title = "Delete $count item${if (count == 1) "" else "s"}?",
-            message = "Remove $count selected history item${if (count == 1) "" else "s"} from FetchBird and delete any local file data?",
-            confirmLabel = "Delete all",
+            title = if (count == 1) {
+                stringResource(R.string.dialog_delete_many_title, count)
+            } else {
+                stringResource(R.string.dialog_delete_many_title_plural, count)
+            },
+            message = if (count == 1) {
+                stringResource(R.string.dialog_delete_many_msg_single, count)
+            } else {
+                stringResource(R.string.dialog_delete_many_msg_plural, count)
+            },
+            confirmLabel = stringResource(R.string.action_delete_all),
             isDestructive = true,
             onConfirm = {
                 onBatchDelete(selectedIds.toList())
@@ -227,9 +243,9 @@ fun ActivityHistoryScreen(
 
     pendingDeleteItem?.let { item ->
         ConfirmationDialog(
-            title = "Delete download?",
-            message = "Remove \"${item.displayName}\" from FetchBird and delete any local file data?",
-            confirmLabel = "Delete",
+            title = stringResource(R.string.dialog_delete_one_title),
+            message = stringResource(R.string.dialog_delete_one_msg, item.displayName),
+            confirmLabel = stringResource(R.string.action_delete),
             isDestructive = true,
             onConfirm = {
                 onDeleteItem(item.id)
@@ -241,9 +257,9 @@ fun ActivityHistoryScreen(
 
     if (showClearLogsConfirm) {
         ConfirmationDialog(
-            title = "Clear diagnostic logs?",
-            message = "Remove all ${events.size} locally recorded diagnostic events? This does not affect your downloaded files.",
-            confirmLabel = "Clear logs",
+            title = stringResource(R.string.dialog_clear_logs_title),
+            message = stringResource(R.string.dialog_clear_logs_msg, totalEventCount),
+            confirmLabel = stringResource(R.string.action_clear_logs),
             isDestructive = true,
             onConfirm = {
                 onPurgeEvents()
@@ -317,7 +333,7 @@ fun ActivityHistoryScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = tab.label,
+                                    text = stringResource(tab.labelRes),
                                     style = FetchbirdType.NavLabel,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (selected) FetchbirdTokens.OnSurface else FetchbirdTokens.OnSurfaceVariant,
@@ -347,7 +363,7 @@ fun ActivityHistoryScreen(
                                     .padding(end = FetchBirdSpacing.Sm)
                             ) {
                                 Text(
-                                    text = "Total downloaded",
+                                    text = stringResource(R.string.history_total_downloaded),
                                     style = FetchbirdType.Supporting,
                                     color = FetchbirdTokens.OnSurfaceVariant
                                 )
@@ -375,7 +391,11 @@ fun ActivityHistoryScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = if (verifiedCount == 0) "No files verified yet" else "$verifiedCount verified",
+                                    text = if (verifiedCount == 0) {
+                                        stringResource(R.string.history_no_verified_yet)
+                                    } else {
+                                        stringResource(R.string.history_verified_count, verifiedCount)
+                                    },
                                     style = FetchbirdType.Supporting,
                                     fontWeight = FontWeight.Medium,
                                     color = if (verifiedCount > 0) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant
@@ -388,19 +408,19 @@ fun ActivityHistoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                         ) {
                             MetricCard(
-                                label = "Completed",
+                                label = stringResource(R.string.history_metric_completed),
                                 value = "${completedAll.size}",
                                 valueColor = FetchbirdTokens.OnSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricCard(
-                                label = "Failed",
+                                label = stringResource(R.string.history_metric_failed),
                                 value = "${failedAll.size}",
                                 valueColor = if (failedAll.isNotEmpty()) FetchbirdTokens.Error else FetchbirdTokens.OnSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricCard(
-                                label = "Verified",
+                                label = stringResource(R.string.history_metric_verified),
                                 value = "$verifiedCount",
                                 valueColor = if (verifiedCount > 0) FetchbirdTokens.StatusSuccess else FetchbirdTokens.OnSurfaceVariant,
                                 modifier = Modifier.weight(1f)
@@ -414,7 +434,7 @@ fun ActivityHistoryScreen(
                 SearchField(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
-                    placeholder = "Search download history"
+                    placeholder = stringResource(R.string.search_history_hint)
                 )
             }
 
@@ -430,16 +450,16 @@ fun ActivityHistoryScreen(
                 item(key = "history_empty", contentType = "empty") {
                     if (allHistoryItems.isEmpty()) {
                         EmptyState(
-                            title = "No download history yet",
-                            description = "Finished, failed, and canceled downloads will appear here once transfers run.",
+                            title = stringResource(R.string.empty_history_title),
+                            description = stringResource(R.string.empty_history_desc),
                             icon = Icons.Outlined.FolderOpen
                         )
                     } else {
                         EmptyState(
-                            title = "No matching history",
-                            description = "No completed or failed downloads match your current search or filter.",
+                            title = stringResource(R.string.empty_history_match_title),
+                            description = stringResource(R.string.empty_history_match_desc),
                             icon = Icons.Outlined.Search,
-                            primaryActionLabel = "Clear filters",
+                            primaryActionLabel = stringResource(R.string.action_clear_filters),
                             onPrimaryAction = {
                                 searchQuery = ""
                                 historyFilter = HistoryFilter.ALL
@@ -450,7 +470,12 @@ fun ActivityHistoryScreen(
             } else {
                 groupedHistory.forEach { (dateLabel, groupItems) ->
                     item(key = "hdr_$dateLabel", contentType = "section_header") {
-                        SectionHeader(title = dateLabel)
+                        val localizedGroupLabel = when (dateLabel) {
+                            "Today" -> stringResource(R.string.date_group_today)
+                            "Yesterday" -> stringResource(R.string.date_group_yesterday)
+                            else -> stringResource(R.string.date_group_earlier)
+                        }
+                        SectionHeader(title = localizedGroupLabel)
                     }
                     items(groupItems, key = { "hist_${it.id}" }, contentType = { "history_item" }) { item ->
                         val isSelected = item.id in selectedIds
@@ -478,7 +503,7 @@ fun ActivityHistoryScreen(
                                 onCopyChecksum = { hash ->
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("SHA-256", hash))
-                                    Toast.makeText(context, "SHA-256 copied", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, context.getString(R.string.toast_sha256_copied), Toast.LENGTH_SHORT).show()
                                 },
                                 onRequestDelete = { pendingDeleteItem = item }
                             )
@@ -517,19 +542,19 @@ fun ActivityHistoryScreen(
                                     .padding(end = FetchBirdSpacing.Sm)
                             ) {
                                 Text(
-                                    text = "Diagnostic logs",
+                                    text = stringResource(R.string.diag_header_title),
                                     style = FetchbirdType.SectionHeading,
                                     color = FetchbirdTokens.OnSurface
                                 )
                                 Text(
-                                    text = if (events.isEmpty()) "No local engine events recorded yet"
-                                    else "${events.size} events stored locally on device",
+                                    text = if (totalEventCount <= 0) stringResource(R.string.diag_empty_count)
+                                    else stringResource(R.string.diag_stored_count, totalEventCount),
                                     style = FetchbirdType.Supporting,
                                     color = FetchbirdTokens.OnSurfaceVariant
                                 )
                             }
                             StatusIndicator(
-                                text = "Local only",
+                                text = stringResource(R.string.diag_badge_local_only),
                                 textColor = FetchbirdTokens.Primary,
                                 containerColor = FetchbirdTokens.PrimaryContainer
                             )
@@ -540,7 +565,7 @@ fun ActivityHistoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                         ) {
                             PrimaryButton(
-                                text = "Full viewer & export",
+                                text = stringResource(R.string.diag_full_viewer_export),
                                 onClick = onOpenDiagnostics,
                                 icon = Icons.Outlined.Terminal,
                                 modifier = Modifier.weight(1f)
@@ -562,11 +587,11 @@ fun ActivityHistoryScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteSweep,
-                                    contentDescription = "Clear diagnostic logs",
+                                    contentDescription = stringResource(R.string.cd_clear_diagnostic_logs),
                                     modifier = Modifier.size(FetchBirdIconSizes.Sm)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Clear", style = FetchbirdType.ButtonLabel)
+                                Text(stringResource(R.string.diag_action_clear), style = FetchbirdType.ButtonLabel)
                             }
                         }
                     }
@@ -576,20 +601,20 @@ fun ActivityHistoryScreen(
             if (events.isEmpty()) {
                 item(key = "diag_empty", contentType = "empty") {
                     EmptyState(
-                        title = "No diagnostic events",
-                        description = "Download engine activity, connection checks, and transfer errors will be logged here for troubleshooting.",
+                        title = stringResource(R.string.diag_empty_title),
+                        description = stringResource(R.string.diag_empty_desc),
                         icon = Icons.Outlined.Terminal
                     )
                 }
             } else {
                 item(key = "diag_recent_hdr", contentType = "header") {
                     SectionHeader(
-                        title = "Recent events",
-                        supportingText = "Tap an entry to inspect technical details"
+                        title = stringResource(R.string.diag_recent_events_title),
+                        supportingText = stringResource(R.string.diag_recent_events_subtitle)
                     )
                 }
                 items(events.take(25), key = { "ev_${it.id}" }, contentType = { "diag_event" }) { ev ->
-                    DiagnosticEventRowCard(event = ev)
+                    DiagnosticEventRowCard(event = ev, settingsState = settingsState)
                 }
             }
         }
@@ -641,8 +666,12 @@ private fun CompletedHistoryCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(4.dp))
+                        val sizeAndTime = "${FormatUtils.formatBytes(item.totalBytes ?: item.downloadedBytes)} · ${FormatUtils.formatShortTime(item.completedAt ?: item.updatedAt)}"
+                        val durationText = item.completedDurationMs?.let {
+                            stringResource(R.string.meta_took_duration, FormatUtils.formatDuration(it))
+                        }
                         Text(
-                            text = "${FormatUtils.formatBytes(item.totalBytes ?: item.downloadedBytes)} · ${FormatUtils.formatShortTime(item.completedAt ?: item.updatedAt)}",
+                            text = if (durationText != null) "$sizeAndTime · $durationText" else sizeAndTime,
                             style = FetchbirdType.Supporting,
                             color = FetchbirdTokens.OnSurfaceVariant
                         )
@@ -651,7 +680,7 @@ private fun CompletedHistoryCard(
 
                 val hasChecksum = !item.checksumComputed.isNullOrBlank()
                 StatusIndicator(
-                    text = if (hasChecksum) "Verified" else "Completed",
+                    text = stringResource(if (hasChecksum) R.string.meta_verified else R.string.status_completed),
                     textColor = FetchbirdTokens.StatusSuccess,
                     containerColor = FetchbirdTokens.StatusSuccess.copy(alpha = 0.14f),
                     icon = Icons.Outlined.CheckCircle
@@ -693,7 +722,7 @@ private fun CompletedHistoryCard(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy SHA-256 checksum",
+                            contentDescription = stringResource(R.string.cd_copy_sha256),
                             tint = FetchbirdTokens.Primary,
                             modifier = Modifier.size(FetchBirdIconSizes.Sm)
                         )
@@ -718,18 +747,18 @@ private fun CompletedHistoryCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Remove", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                        Text(stringResource(R.string.action_delete), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                         SecondaryButton(
-                            text = "Share",
+                            text = stringResource(R.string.menu_share),
                             onClick = onShareFile,
                             enabled = item.finalFileUri != null,
                             icon = Icons.Outlined.Share
                         )
                         PrimaryButton(
-                            text = "Open",
+                            text = stringResource(R.string.menu_open),
                             onClick = onOpenFile,
                             enabled = item.finalFileUri != null,
                             icon = Icons.AutoMirrored.Outlined.Launch
@@ -791,7 +820,7 @@ private fun FailedHistoryCard(
                     )
                 }
                 StatusIndicator(
-                    text = if (isCanceled) "Canceled" else "Failed",
+                    text = stringResource(if (isCanceled) R.string.status_canceled else R.string.status_failed),
                     textColor = if (isCanceled) FetchbirdTokens.OnSurfaceVariant else FetchbirdTokens.OnErrorContainer,
                     containerColor = if (isCanceled) FetchbirdTokens.SurfaceContainer else FetchbirdTokens.ErrorContainer
                 )
@@ -799,7 +828,7 @@ private fun FailedHistoryCard(
 
             Text(
                 text = item.errorMessage?.takeIf { it.isNotBlank() }
-                    ?: if (isCanceled) "Canceled before completion." else "Download was interrupted. You can retry from saved progress.",
+                    ?: stringResource(if (isCanceled) R.string.msg_canceled_before_completion else R.string.msg_interrupted_retry),
                 style = FetchbirdType.Supporting,
                 color = FetchbirdTokens.OnSurfaceVariant
             )
@@ -810,13 +839,13 @@ private fun FailedHistoryCard(
                     horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                 ) {
                     PrimaryButton(
-                        text = "Retry",
+                        text = stringResource(R.string.action_retry),
                         onClick = onRetry,
                         icon = Icons.Outlined.Refresh,
                         modifier = Modifier.weight(1f)
                     )
                     SecondaryButton(
-                        text = "Delete",
+                        text = stringResource(R.string.action_delete),
                         onClick = onRequestDelete,
                         icon = Icons.Outlined.DeleteOutline,
                         modifier = Modifier.weight(1f)
@@ -828,13 +857,22 @@ private fun FailedHistoryCard(
 }
 
 @Composable
-private fun DiagnosticEventRowCard(event: TransferEventItem) {
+private fun DiagnosticEventRowCard(
+    event: TransferEventItem,
+    settingsState: AppSettingsState
+) {
     var expanded by remember(event.id) { mutableStateOf(false) }
+    val displayMessage = DiagnosticsRedactor.redact(
+        event.messageRedacted,
+        redactTokens = settingsState.redactBearerTokens,
+        maskHostIpAndSignatures = settingsState.maskHostIpAndSignatures,
+        anonymizePaths = settingsState.anonymizeFilePaths
+    )
     val (lvlLabel, lvlFg, lvlBg) = when (event.level) {
-        EventLevel.ERROR -> Triple("Error", FetchbirdTokens.OnErrorContainer, FetchbirdTokens.ErrorContainer)
-        EventLevel.WARN -> Triple("Warning", FetchbirdTokens.StatusWarning, FetchbirdTokens.StatusWarning.copy(alpha = 0.14f))
-        EventLevel.INFO -> Triple("Info", FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer)
-        EventLevel.DEBUG -> Triple("Debug", FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainer)
+        EventLevel.ERROR -> Triple(stringResource(R.string.level_error), FetchbirdTokens.OnErrorContainer, FetchbirdTokens.ErrorContainer)
+        EventLevel.WARN -> Triple(stringResource(R.string.level_warning), FetchbirdTokens.StatusWarning, FetchbirdTokens.StatusWarning.copy(alpha = 0.14f))
+        EventLevel.INFO -> Triple(stringResource(R.string.level_info), FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer)
+        EventLevel.DEBUG -> Triple(stringResource(R.string.level_debug), FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainer)
     }
 
     FetchBirdCard(
@@ -872,7 +910,7 @@ private fun DiagnosticEventRowCard(event: TransferEventItem) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = if (expanded) "Hide details" else "Show details",
+                        contentDescription = stringResource(if (expanded) R.string.cd_hide_details else R.string.cd_show_details),
                         tint = FetchbirdTokens.OnSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
@@ -901,7 +939,7 @@ private fun DiagnosticEventRowCard(event: TransferEventItem) {
                         color = FetchbirdTokens.Primary
                     )
                     Text(
-                        text = event.messageRedacted,
+                        text = displayMessage,
                         style = FetchbirdType.MonoLog,
                         color = FetchbirdTokens.OnSurface
                     )

@@ -1,4 +1,38 @@
+enum RustProxyScheme {
+    "Http",
+    "Https",
+    "Socks5",
+};
+
+dictionary RustProxyOptions {
+    RustProxyScheme scheme;
+    string host;
+    u16 port;
+    string? username;
+    string? password;
+};
+
+dictionary RustProbeSummary {
+    string final_url;
+    u16 status_code;
+    u64? content_length;
+    boolean supports_ranges;
+    string? suggested_filename;
+    string? content_type;
+    string? etag;
+};
+
+[Error]
+enum RustNetError {
+    "InvalidProxy",
+    "ProbeFailed",
+};
+
 namespace fetchbird {
     string get_engine_version();
     boolean check_storage_capacity(string path, u64 required_bytes);
+    [Throws=RustNetError]
+    string validate_proxy_config(RustProxyOptions proxy);
+    [Throws=RustNetError]
+    RustProbeSummary probe_url_with_proxy(string url, RustProxyOptions? proxy, u64 timeout_ms);
 };

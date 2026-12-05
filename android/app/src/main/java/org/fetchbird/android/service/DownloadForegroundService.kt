@@ -26,6 +26,8 @@ class DownloadForegroundService : Service() {
     private lateinit var notificationManager: DownloadNotificationManager
     private var lastNotificationPostMs = 0L
     private var lastActiveCount = -1
+    private var lastPrimaryId: String? = null
+    private var lastPrimaryStatus: DownloadStatus? = null
 
     companion object {
         const val ACTION_START = "org.fetchbird.android.action.START"
@@ -50,8 +52,29 @@ class DownloadForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         notificationManager = DownloadNotificationManager(applicationContext)
+        val initialActive = (applicationContext as? FetchBirdApp)
+            ?.transferEngine
+            ?.downloadsState
+            ?.value
+            ?.filter {
+                it.status == DownloadStatus.RUNNING ||
+                    it.status == DownloadStatus.PROBING ||
+                    it.status == DownloadStatus.VERIFYING ||
+                    it.status == DownloadStatus.COMMITTING
+            }
+            .orEmpty()
+        val initialPrimary = initialActive.firstOrNull()
+        lastActiveCount = initialActive.size
+        lastPrimaryId = initialPrimary?.id
+        lastPrimaryStatus = initialPrimary?.status
         startForegroundWithNotification(
-            notificationManager.buildProgressNotification(null, 0, 0L, 0L, 0L)
+            notificationManager.buildProgressNotification(
+                activeItem = initialPrimary,
+                activeCount = initialActive.size,
+                totalBytesWritten = initialActive.sumOf { it.downloadedBytes },
+                totalExpectedBytes = initialActive.sumOf { it.totalBytes ?: 0L },
+                aggregateSpeedBps = initialActive.sumOf { it.speedBytesPerSec }
+            )
         )
         observeTransfers()
     }
@@ -86,13 +109,16 @@ class DownloadForegroundService : Service() {
                     stopSelf()
                 } else {
                     val now = android.os.SystemClock.elapsedRealtime()
+                    val primary = active.firstOrNull()
                     val countChanged = active.size != lastActiveCount
-                    if (!countChanged && now - lastNotificationPostMs < 1000L) {
+                    val primaryChanged = primary?.id != lastPrimaryId || primary?.status != lastPrimaryStatus
+                    if (!countChanged && !primaryChanged && now - lastNotificationPostMs < 1000L) {
                         return@collectLatest
                     }
                     lastNotificationPostMs = now
                     lastActiveCount = active.size
-                    val primary = active.firstOrNull()
+                    lastPrimaryId = primary?.id
+                    lastPrimaryStatus = primary?.status
                     val totalDown = active.sumOf { it.downloadedBytes }
                     val totalExp = active.sumOf { it.totalBytes ?: 0L }
                     val aggSpeed = active.sumOf { it.speedBytesPerSec }

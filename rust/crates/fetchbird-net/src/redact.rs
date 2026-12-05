@@ -70,7 +70,16 @@ pub fn redact_url_or_text(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
 
-    while let Some(proto_pos) = rest.find("http://").or_else(|| rest.find("https://")) {
+    while let Some(proto_pos) = [
+        rest.find("https://"),
+        rest.find("http://"),
+        rest.find("socks5h://"),
+        rest.find("socks5://"),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    {
         result.push_str(&rest[..proto_pos]);
         let url_start = &rest[proto_pos..];
 

@@ -211,19 +211,14 @@ class AppSettings(
             putInt("proxy_port", next.proxyConfig.port.coerceIn(1, 65535))
             putString("proxy_username", next.proxyConfig.username.trim())
             val pwd = next.proxyConfig.password
+            remove("proxy_password")
             if (pwd.isEmpty()) {
                 remove("proxy_password_enc")
-                remove("proxy_password")
             } else if (authVault != null) {
                 val enc = runCatching { authVault.encryptString(pwd) }.getOrNull()
                 if (enc != null) {
                     putString("proxy_password_enc", enc)
-                    remove("proxy_password")
-                } else {
-                    putString("proxy_password", pwd)
                 }
-            } else {
-                putString("proxy_password", pwd)
             }
             putBoolean("sched_enabled", next.scheduleRules.enabled)
             putInt("sched_start_hour", next.scheduleRules.startHour)

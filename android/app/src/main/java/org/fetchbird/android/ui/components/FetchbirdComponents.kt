@@ -1,5 +1,6 @@
 package org.fetchbird.android.ui.components
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -52,6 +54,9 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -77,6 +82,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -130,7 +136,7 @@ fun FetchbirdMainTopBar(
                     if (activeRoute == FetchbirdRoutes.DOWNLOADS_HOME) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_fetchbird_brand),
-                            contentDescription = "FetchBird",
+                            contentDescription = stringResource(R.string.app_name),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(32.dp)
@@ -138,7 +144,7 @@ fun FetchbirdMainTopBar(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "FetchBird",
+                            text = stringResource(R.string.app_name),
                             style = FetchbirdType.BrandWordmark,
                             color = FetchbirdTokens.OnSurface,
                             maxLines = 1,
@@ -158,7 +164,7 @@ fun FetchbirdMainTopBar(
                     if (!isOnline) {
                         Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                         StatusIndicator(
-                            text = "Offline",
+                            text = stringResource(R.string.status_offline),
                             textColor = FetchbirdTokens.StatusWarning,
                             containerColor = FetchbirdTokens.StatusWarning.copy(alpha = 0.14f),
                             icon = Icons.Outlined.WifiOff
@@ -175,7 +181,7 @@ fun FetchbirdMainTopBar(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Language,
-                                    contentDescription = "Web media browser",
+                                    contentDescription = stringResource(R.string.cd_web_media_browser),
                                     tint = FetchbirdTokens.OnSurfaceVariant,
                                     modifier = Modifier.size(FetchBirdIconSizes.Lg)
                                 )
@@ -188,7 +194,7 @@ fun FetchbirdMainTopBar(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Schedule,
-                                    contentDescription = "Scheduled downloads",
+                                    contentDescription = stringResource(R.string.cd_scheduled_downloads),
                                     tint = FetchbirdTokens.OnSurfaceVariant,
                                     modifier = Modifier.size(FetchBirdIconSizes.Lg)
                                 )
@@ -201,7 +207,7 @@ fun FetchbirdMainTopBar(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Terminal,
-                                    contentDescription = "Diagnostic logs",
+                                    contentDescription = stringResource(R.string.cd_diagnostic_logs),
                                     tint = FetchbirdTokens.OnSurfaceVariant,
                                     modifier = Modifier.size(FetchBirdIconSizes.Lg)
                                 )
@@ -216,7 +222,7 @@ fun FetchbirdMainTopBar(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "More options",
+                                contentDescription = stringResource(R.string.cd_more_options),
                                 tint = FetchbirdTokens.OnSurfaceVariant,
                                 modifier = Modifier.size(FetchBirdIconSizes.Lg)
                             )
@@ -228,7 +234,7 @@ fun FetchbirdMainTopBar(
                         ) {
                             if (activeRoute != FetchbirdRoutes.DOWNLOADS_HOME) {
                                 DropdownMenuItem(
-                                    text = { Text("Web media browser", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    text = { Text(stringResource(R.string.menu_web_media_browser), style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
                                     leadingIcon = { Icon(Icons.Outlined.Language, contentDescription = null, tint = FetchbirdTokens.Primary) },
                                     onClick = {
                                         overflowExpanded = false
@@ -238,7 +244,7 @@ fun FetchbirdMainTopBar(
                             }
                             if (activeRoute == FetchbirdRoutes.DOWNLOADS_HOME) {
                                 DropdownMenuItem(
-                                    text = { Text("Batch import", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    text = { Text(stringResource(R.string.menu_batch_import), style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, tint = FetchbirdTokens.Primary) },
                                     onClick = {
                                         overflowExpanded = false
@@ -246,7 +252,7 @@ fun FetchbirdMainTopBar(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Saved logins & cookies", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    text = { Text(stringResource(R.string.menu_saved_logins_cookies), style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
                                     leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant) },
                                     onClick = {
                                         overflowExpanded = false
@@ -256,7 +262,7 @@ fun FetchbirdMainTopBar(
                             }
                             if (activeRoute != FetchbirdRoutes.ACTIVITY_HISTORY) {
                                 DropdownMenuItem(
-                                    text = { Text("Diagnostic logs", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                    text = { Text(stringResource(R.string.menu_diagnostic_logs), style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
                                     leadingIcon = { Icon(Icons.Outlined.Terminal, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant) },
                                     onClick = {
                                         overflowExpanded = false
@@ -265,7 +271,7 @@ fun FetchbirdMainTopBar(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Background permissions", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
+                                text = { Text(stringResource(R.string.menu_background_permissions), style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface) },
                                 leadingIcon = { Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = FetchbirdTokens.OnSurfaceVariant) },
                                 onClick = {
                                     overflowExpanded = false
@@ -313,7 +319,7 @@ fun FetchbirdStackTopBar(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Navigate back",
+                            contentDescription = stringResource(R.string.cd_navigate_back),
                             tint = FetchbirdTokens.OnSurface
                         )
                     }
@@ -343,7 +349,7 @@ fun FetchbirdStackTopBar(
 
 private data class BottomNavTab(
     val route: String,
-    val label: String,
+    @StringRes val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
@@ -351,25 +357,25 @@ private data class BottomNavTab(
 private val MainBottomTabs = listOf(
     BottomNavTab(
         route = FetchbirdRoutes.DOWNLOADS_HOME,
-        label = "Downloads",
+        labelRes = R.string.nav_downloads,
         selectedIcon = Icons.Filled.Download,
         unselectedIcon = Icons.Outlined.Download
     ),
     BottomNavTab(
         route = FetchbirdRoutes.QUEUE_MANAGEMENT,
-        label = "Queue",
+        labelRes = R.string.nav_queue,
         selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
         unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
     ),
     BottomNavTab(
         route = FetchbirdRoutes.ACTIVITY_HISTORY,
-        label = "Activity",
+        labelRes = R.string.nav_activity,
         selectedIcon = Icons.Filled.History,
         unselectedIcon = Icons.Outlined.History
     ),
     BottomNavTab(
         route = FetchbirdRoutes.SETTINGS,
-        label = "Settings",
+        labelRes = R.string.nav_settings,
         selectedIcon = Icons.Filled.Settings,
         unselectedIcon = Icons.Outlined.Settings
     )
@@ -389,19 +395,20 @@ fun FetchbirdBottomNavBar(
         ) {
             MainBottomTabs.forEach { tab ->
                 val selected = currentRoute == tab.route
+                val tabLabel = stringResource(tab.labelRes)
                 NavigationBarItem(
                     selected = selected,
                     onClick = { onNavigate(tab.route) },
                     icon = {
                         Icon(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
+                            contentDescription = tabLabel,
                             modifier = Modifier.size(FetchBirdIconSizes.Lg)
                         )
                     },
                     label = {
                         Text(
-                            text = tab.label,
+                            text = tabLabel,
                             style = FetchbirdType.NavLabel,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
@@ -423,6 +430,60 @@ fun FetchbirdBottomNavBar(
 }
 
 @Composable
+fun FetchbirdNavigationRail(
+    currentRoute: String,
+    onNavigate: (String) -> Unit,
+    onAddClick: (() -> Unit)? = null
+) {
+    NavigationRail(
+        containerColor = FetchbirdTokens.Surface,
+        contentColor = FetchbirdTokens.OnSurface,
+        header = if (onAddClick != null) {
+            {
+                Spacer(modifier = Modifier.height(FetchBirdSpacing.Sm))
+                FetchbirdAddFab(onClick = onAddClick)
+                Spacer(modifier = Modifier.height(FetchBirdSpacing.Md))
+            }
+        } else null,
+        modifier = Modifier.fillMaxHeight()
+    ) {
+        Spacer(modifier = Modifier.height(FetchBirdSpacing.Sm))
+        MainBottomTabs.forEach { tab ->
+            val selected = currentRoute == tab.route
+            val tabLabel = stringResource(tab.labelRes)
+            NavigationRailItem(
+                selected = selected,
+                onClick = { onNavigate(tab.route) },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = tabLabel,
+                        modifier = Modifier.size(FetchBirdIconSizes.Lg)
+                    )
+                },
+                label = {
+                    Text(
+                        text = tabLabel,
+                        style = FetchbirdType.NavLabel,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                alwaysShowLabel = true,
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = FetchbirdTokens.Primary,
+                    selectedTextColor = FetchbirdTokens.Primary,
+                    indicatorColor = FetchbirdTokens.PrimaryContainer,
+                    unselectedIconColor = FetchbirdTokens.OnSurfaceVariant,
+                    unselectedTextColor = FetchbirdTokens.OnSurfaceVariant
+                )
+            )
+        }
+    }
+}
+
+@Composable
 fun FetchbirdAddFab(onClick: () -> Unit) {
     FloatingActionButton(
         onClick = onClick,
@@ -437,7 +498,7 @@ fun FetchbirdAddFab(onClick: () -> Unit) {
     ) {
         Icon(
             imageVector = Icons.Outlined.Add,
-            contentDescription = "Add download",
+            contentDescription = stringResource(R.string.cd_add_download),
             modifier = Modifier.size(FetchBirdIconSizes.Lg)
         )
     }

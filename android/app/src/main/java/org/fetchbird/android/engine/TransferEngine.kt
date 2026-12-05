@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -157,6 +158,8 @@ class TransferEngine(
     private val socialExtractor = SocialMediaExtractor(context)
     private val torrentEngine = TorrentEngine(context)
     private val liveTelemetry = MutableStateFlow<Map<String, LiveTaskTelemetry>>(emptyMap())
+    private val retainedPeakSpeeds = ConcurrentHashMap<String, Long>()
+    private val eventInsertCounter = AtomicInteger(0)
     private val _aggregateSpeedHistory = MutableStateFlow<List<Long>>(List(12) { 0L })
     val aggregateSpeedHistory: StateFlow<List<Long>> = _aggregateSpeedHistory.asStateFlow()
 
@@ -185,7 +188,7 @@ class TransferEngine(
             val t = telemetryMap[entity.id]
             entity.toDomain(
                 speedBps = t?.speedBytesPerSec ?: 0L,
-                peakSpeedBps = t?.peakSpeedBytesPerSec ?: 0L,
+                peakSpeedBps = t?.peakSpeedBytesPerSec ?: retainedPeakSpeeds[entity.id] ?: 0L,
                 etaSec = t?.etaSeconds,
                 retryCountdownSec = t?.retryCountdownSec ?: 0
             )
@@ -214,7 +217,7 @@ class TransferEngine(
         val t = telemetryMap[downloadId]
         entity?.toDomain(
             speedBps = t?.speedBytesPerSec ?: 0L,
-            peakSpeedBps = t?.peakSpeedBytesPerSec ?: 0L,
+            peakSpeedBps = t?.peakSpeedBytesPerSec ?: retainedPeakSpeeds[downloadId] ?: 0L,
             etaSec = t?.etaSeconds,
             retryCountdownSec = t?.retryCountdownSec ?: 0
         )
@@ -229,7 +232,7 @@ class TransferEngine(
     }
 
     fun getTelemetryFor(downloadId: String): Flow<LiveTaskTelemetry> =
-        liveTelemetry.map { it[downloadId] ?: LiveTaskTelemetry() }
+        liveTelemetry.map { it[downloadId] ?: LiveTaskTelemetry(peakSpeedBytesPerSec = retainedPeakSpeeds[downloadId] ?: 0L) }
 
     fun evaluateSchedulePreview(rules: ScheduleRules): String =
         SchedulePolicyEvaluator.describeLiveStatus(
@@ -511,7 +514,8 @@ class TransferEngine(
                     return@runCatching socialExtractor.extractMetadata(
                         url = trimmed,
                         proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
-                        cookiesFile = CookieExportManager.getCookiesFile(context)
+                        cookiesFile = CookieExportManager.getCookiesFile(context),
+                        proxyConfig = settings.state.value.proxyConfig
                     )
                 }
                 val startNs = System.nanoTime()
@@ -559,7 +563,8 @@ class TransferEngine(
                         socialExtractor.extractMetadata(
                             url = finalUrl,
                             proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
-                            cookiesFile = CookieExportManager.getCookiesFile(context)
+                            cookiesFile = CookieExportManager.getCookiesFile(context),
+                            proxyConfig = settings.state.value.proxyConfig
                         )
                     }.getOrNull()
                     if (extracted != null) {
@@ -941,11 +946,15 @@ class TransferEngine(
     fun startQueue() {
         scope.launch {
             downloadDao.queuePausedAndRetryWait()
-            val queued = downloadDao.getInFlightOrQueued().filter { it.state == DownloadStatus.QUEUED.name }
-            queued.forEach { manualStartIds.add(it.id) }
             dispatchQueuedIfCapacity(manualDispatch = true)
             FetchBirdWidgetProvider.requestUpdate(context, force = true)
             FetchBirdTileService.requestListeningState(context)
+        }
+    }
+
+    fun onQueueSettingsChanged() {
+        scope.launch {
+            dispatchQueuedIfCapacity()
         }
     }
 
@@ -994,6 +1003,7 @@ class TransferEngine(
                 deleteDownloadArtifacts(current, deleteFile)
             }
             downloadDao.deleteById(downloadId)
+            retainedPeakSpeeds.remove(downloadId)
             clearLiveTelemetry(downloadId)
             if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
                 peakAggregateSpeed.value = 0L
@@ -1020,6 +1030,7 @@ class TransferEngine(
                     deleteDownloadArtifacts(current, deleteFile)
                 }
                 downloadDao.deleteById(downloadId)
+                retainedPeakSpeeds.remove(downloadId)
                 clearLiveTelemetry(downloadId)
             }
             if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
@@ -1066,6 +1077,16 @@ class TransferEngine(
 
     fun clearCompleted() {
         scope.launch {
+            val allDownloads = downloadDao.getAllDownloadsOnce()
+            allDownloads
+                .filter { it.state == DownloadStatus.COMPLETED.name || it.state == DownloadStatus.CANCELED.name }
+                .forEach { item ->
+                    retainedPeakSpeeds.remove(item.id)
+                    if (item.state == DownloadStatus.CANCELED.name) {
+                        deleteDownloadArtifacts(item, deleteFile = false)
+                        segmentDao.deleteForDownload(item.id)
+                    }
+                }
             downloadDao.clearCompletedAndCanceled()
         }
     }
@@ -1401,7 +1422,15 @@ class TransferEngine(
         stagingFile: File,
         cancelFlag: AtomicBoolean
     ) = coroutineScope {
-        val workerCount = TransferResumePlanner.computeInitialWorkerCount(entity.workerCount, totalBytes)
+        val otherActiveWorkers = downloadDao.getInFlightOrQueued()
+            .filter { it.id != entity.id && it.state == DownloadStatus.RUNNING.name }
+            .sumOf { it.workerCount.coerceAtLeast(1) }
+        val cappedRequestedWorkers = TransferResumePlanner.computeEffectiveWorkerBudget(
+            requestedWorkers = entity.workerCount,
+            globalCap = settings.state.value.globalConnectionCap,
+            otherActiveWorkers = otherActiveWorkers
+        )
+        val workerCount = TransferResumePlanner.computeInitialWorkerCount(cappedRequestedWorkers, totalBytes)
         var existingSegments = segmentDao.getSegments(entity.id)
         val hasValidSegments = TransferResumePlanner.canReuseParallelSegments(
             segments = existingSegments,
@@ -1459,6 +1488,9 @@ class TransferEngine(
         val stealMutex = Mutex()
         val maxSegments = 48
         val nextSegIndex = AtomicInteger((existingSegments.maxOfOrNull { it.segmentIndex } ?: -1) + 1)
+        val rateLimitedUntilMs = AtomicLong(0L)
+        val activeWorkerLimit = AtomicInteger(workerCount.coerceAtLeast(1))
+        val activeWorkersRunning = AtomicInteger(0)
         downloadDao.updateProgress(entity.id, initialCommitted, totalBytes)
 
         val monitorJob = launch {
@@ -1556,7 +1588,18 @@ class TransferEngine(
                             seg.finished.set(true)
                             segmentDao.updateProgress(seg.id, seg.cursor.get(), "VERIFIED")
                         } else {
-                            downloadSegmentRange(entity, finalUrl, stagingFile, seg, totalWritten, workerSpeeds, cancelFlag)
+                            downloadSegmentRange(
+                                entity = entity,
+                                finalUrl = finalUrl,
+                                stagingFile = stagingFile,
+                                activeSeg = seg,
+                                totalWritten = totalWritten,
+                                workerSpeeds = workerSpeeds,
+                                cancelFlag = cancelFlag,
+                                rateLimitedUntilMs = rateLimitedUntilMs,
+                                activeWorkerLimit = activeWorkerLimit,
+                                activeWorkersRunning = activeWorkersRunning
+                            )
                         }
                         currentSeg = claimStolenSegment()
                     }
@@ -1578,7 +1621,10 @@ class TransferEngine(
         activeSeg: ActiveSegment,
         totalWritten: AtomicLong,
         workerSpeeds: ConcurrentHashMap<Int, Long>,
-        cancelFlag: AtomicBoolean
+        cancelFlag: AtomicBoolean,
+        rateLimitedUntilMs: AtomicLong,
+        activeWorkerLimit: AtomicInteger,
+        activeWorkersRunning: AtomicInteger
     ) {
         var cursor = activeSeg.cursor.get()
         if (cursor > activeSeg.endByte.get() || cancelFlag.get()) {
@@ -1595,18 +1641,29 @@ class TransferEngine(
 
         try {
             var lastError: Throwable? = null
-            for (attempt in 0..3) {
+            var attempt = 0
+            while (attempt <= 5) {
                 if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
                     lastError = null
                     break
                 }
-                if (attempt > 0) {
-                    delay(400L * attempt)
-                    if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
-                        lastError = null
-                        break
-                    }
+                while (!cancelFlag.get()) {
+                    val waitMs = rateLimitedUntilMs.get() - System.currentTimeMillis()
+                    if (waitMs <= 0L) break
+                    delay(waitMs.coerceAtMost(2_000L))
                 }
+                if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
+                    lastError = null
+                    break
+                }
+                while (!cancelFlag.get() && activeWorkersRunning.get() >= activeWorkerLimit.get()) {
+                    delay(120L)
+                }
+                if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
+                    lastError = null
+                    break
+                }
+
                 val currentEnd = activeSeg.endByte.get()
                 if (cursor > currentEnd) {
                     lastError = null
@@ -1617,15 +1674,31 @@ class TransferEngine(
                 headers["Accept-Encoding"] = "identity"
 
                 var resp: HttpResp? = null
+                activeWorkersRunning.incrementAndGet()
                 try {
                     resp = executeWithSafeRedirects(finalUrl, "GET", headers)
                     registerConnection(entity.id, resp)
                     val isFullSingleSegmentOk = resp.statusCode == 200 && cursor == 0L && activeSeg.segmentIndex == 0
-                    val isRetryableStatus = resp.statusCode == 429 || resp.statusCode in 500..504
+                    val isRateLimited = resp.statusCode == 429
+                    val isServerTransient = resp.statusCode in 500..504
                     if (resp.statusCode != 206 && !isFullSingleSegmentOk) {
                         val err = IllegalStateException("Segment #${activeSeg.segmentIndex} expected HTTP 206, got ${resp.statusCode}")
-                        if (isRetryableStatus && attempt < 3 && !cancelFlag.get()) {
+                        val maxRetries = if (isRateLimited) 5 else 3
+                        if ((isRateLimited || isServerTransient) && attempt < maxRetries && !cancelFlag.get()) {
                             lastError = err
+                            attempt++
+                            val delayMs = if (isRateLimited) {
+                                activeWorkerLimit.updateAndGet { cur -> (cur / 2).coerceAtLeast(2) }
+                                val retryAfterMs = resp.retryAfterSeconds?.coerceIn(1L, 30L)?.times(1000L)
+                                val fallbackMs = (1500L shl attempt.coerceAtMost(3)) + (activeSeg.segmentIndex * 150L)
+                                val chosen = maxOf(retryAfterMs ?: fallbackMs, 1000L)
+                                val targetUntil = System.currentTimeMillis() + chosen
+                                rateLimitedUntilMs.updateAndGet { prev -> maxOf(prev, targetUntil) }
+                                chosen
+                            } else {
+                                400L * attempt
+                            }
+                            delay(delayMs)
                             continue
                         }
                         throw err
@@ -1675,8 +1748,11 @@ class TransferEngine(
                         break
                     }
                     lastError = ioe
-                    if (attempt >= 3) throw ioe
+                    attempt++
+                    if (attempt > 3) throw ioe
+                    delay(400L * attempt)
                 } finally {
+                    activeWorkersRunning.decrementAndGet()
                     if (resp != null) {
                         unregisterConnection(entity.id, resp)
                         resp.disconnect()
@@ -2605,9 +2681,9 @@ class TransferEngine(
     }
 
     fun recordSniffedMedia(item: SniffedMediaItem) {
-        val current = _sniffedMedia.value
-        if (current.none { it.url == item.url }) {
-            _sniffedMedia.value = listOf(item) + current
+        _sniffedMedia.update { current ->
+            if (current.any { it.url == item.url }) current
+            else (listOf(item) + current).take(200)
         }
     }
 
@@ -2625,6 +2701,9 @@ class TransferEngine(
         anonymizePaths: Boolean
     ): Uri = withContext(Dispatchers.IO) {
         val diagDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+        diagDir.listFiles()?.filter { it.name.startsWith("fetchbird-diagnostics-") }?.forEach { old ->
+            runCatching { old.delete() }
+        }
         val outFile = File(diagDir, "fetchbird-diagnostics-${System.currentTimeMillis()}.zip")
         val events = eventDao.getAllEvents()
         val downloads = downloadDao.getInFlightOrQueued()
@@ -2667,9 +2746,10 @@ class TransferEngine(
     suspend fun buildRedactedEventsJson(
         redactTokens: Boolean,
         maskIpsAndSigs: Boolean,
-        anonymizePaths: Boolean
+        anonymizePaths: Boolean,
+        maxEvents: Int = 500
     ): String = withContext(Dispatchers.IO) {
-        val events = eventDao.getAllEvents()
+        val events = eventDao.getAllEvents().take(maxEvents)
         val records = events.map { ev ->
             DiagnosticsRedactor.RedactedEventRecord(
                 id = ev.id,
@@ -2681,12 +2761,23 @@ class TransferEngine(
                 message = ev.messageRedacted
             )
         }
-        DiagnosticsRedactor.formatEventsJsonArray(
+        val fullJson = DiagnosticsRedactor.formatEventsJsonArray(
             events = records,
             redactTokens = redactTokens,
             maskHostIpAndSignatures = maskIpsAndSigs,
             anonymizePaths = anonymizePaths
         )
+        if (fullJson.length <= 240_000 || records.size <= 1) {
+            fullJson
+        } else {
+            val trimmed = records.take((records.size / 2).coerceAtLeast(1))
+            DiagnosticsRedactor.formatEventsJsonArray(
+                events = trimmed,
+                redactTokens = redactTokens,
+                maskHostIpAndSignatures = maskIpsAndSigs,
+                anonymizePaths = anonymizePaths
+            )
+        }
     }
 
     suspend fun logEvent(
@@ -2699,8 +2790,13 @@ class TransferEngine(
         errorCode: String? = null,
         trace: String? = null
     ) {
-        val s = settings.state.value
-        val redacted = DiagnosticsRedactor.redact(message, s.redactBearerTokens, s.maskHostIpAndSignatures, s.anonymizeFilePaths)
+        // Always scrub credentials before persisting; IP and path masking stay dynamic at view/export time.
+        val scrubbedMsg = DiagnosticsRedactor.redact(
+            message,
+            redactTokens = true,
+            maskHostIpAndSignatures = false,
+            anonymizePaths = false
+        )
         eventDao.insert(
             TransferEventEntity(
                 downloadId = downloadId,
@@ -2710,13 +2806,26 @@ class TransferEngine(
                 domain = domain,
                 eventType = eventType,
                 errorCode = errorCode,
-                messageRedacted = redacted,
-                trace = trace?.let { DiagnosticsRedactor.redact(it, s.redactBearerTokens, s.maskHostIpAndSignatures, s.anonymizeFilePaths) }
+                messageRedacted = scrubbedMsg,
+                trace = trace?.let {
+                    DiagnosticsRedactor.redact(
+                        it,
+                        redactTokens = true,
+                        maskHostIpAndSignatures = false,
+                        anonymizePaths = false
+                    )
+                }
             )
         )
+        if (eventInsertCounter.incrementAndGet() % 50 == 0) {
+            runCatching { eventDao.pruneOldest(10_000) }
+        }
     }
 
     private fun updateTaskTelemetry(downloadId: String, telemetry: LiveTaskTelemetry) {
+        if (telemetry.peakSpeedBytesPerSec > 0L) {
+            retainedPeakSpeeds.merge(downloadId, telemetry.peakSpeedBytesPerSec, ::maxOf)
+        }
         val startingFreshSession = liveTelemetry.value.isEmpty() && telemetry.speedBytesPerSec > 0L
         val next = liveTelemetry.value.toMutableMap()
         next[downloadId] = telemetry
@@ -2813,6 +2922,7 @@ class TransferEngine(
         val contentType: String?,
         val contentDisposition: String?,
         val wwwAuthenticate: String?,
+        val retryAfterSeconds: Long? = null,
         val stream: InputStream?,
         private val conn: HttpURLConnection
     ) {
@@ -2880,6 +2990,7 @@ class TransferEngine(
                 contentType = conn.contentType?.substringBefore(';')?.trim(),
                 contentDisposition = conn.getHeaderField("Content-Disposition"),
                 wwwAuthenticate = conn.getHeaderField("WWW-Authenticate"),
+                retryAfterSeconds = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull(),
                 stream = stream,
                 conn = conn
             )
@@ -2968,6 +3079,15 @@ internal object TransferResumePlanner {
         if (totalBytes <= 0L || minSegmentBytes <= 0L) return bounded
         val bySize = (totalBytes / minSegmentBytes).toInt().coerceAtLeast(1)
         return minOf(bounded, bySize)
+    }
+
+    fun computeEffectiveWorkerBudget(
+        requestedWorkers: Int,
+        globalCap: Int,
+        otherActiveWorkers: Int
+    ): Int {
+        val availableBudget = (globalCap.coerceAtLeast(1) - otherActiveWorkers.coerceAtLeast(0)).coerceAtLeast(1)
+        return requestedWorkers.coerceIn(1, 16).coerceAtMost(availableBudget)
     }
 
     fun computeStealSplit(

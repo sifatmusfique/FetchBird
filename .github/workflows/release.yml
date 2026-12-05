@@ -1,0 +1,138 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.8)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Rust & Android Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust workspace tests
+        working-directory: rust
+        run: cargo test --workspace
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
+
+  build-and-release:
+    name: Build Signed Split APKs & Publish Release
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release tag & keystore
+        id: release_meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          KEYSTORE_B64: ${{ secrets.FETCHBIRD_STORE_FILE_BASE64 }}
+          KEYSTORE_PATH_SECRET: ${{ secrets.FETCHBIRD_STORE_FILE }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            JKS_PATH="$RUNNER_TEMP/fetchbird-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$JKS_PATH"
+            echo "FETCHBIRD_STORE_FILE=$JKS_PATH" >> "$GITHUB_ENV"
+          elif [ -n "$KEYSTORE_PATH_SECRET" ]; then
+            echo "FETCHBIRD_STORE_FILE=$KEYSTORE_PATH_SECRET" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed release APKs
+        working-directory: android
+        env:
+          FETCHBIRD_STORE_PASSWORD: ${{ secrets.FETCHBIRD_STORE_PASSWORD }}
+          FETCHBIRD_KEY_ALIAS: ${{ secrets.FETCHBIRD_KEY_ALIAS }}
+          FETCHBIRD_KEY_PASSWORD: ${{ secrets.FETCHBIRD_KEY_PASSWORD }}
+        run: |
+          if [ -z "$FETCHBIRD_STORE_FILE" ] || [ ! -f "$FETCHBIRD_STORE_FILE" ] || [ -z "$FETCHBIRD_STORE_PASSWORD" ] || [ -z "$FETCHBIRD_KEY_ALIAS" ] || [ -z "$FETCHBIRD_KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets/keystore are missing. Set FETCHBIRD_STORE_FILE_BASE64 (or FETCHBIRD_STORE_FILE), FETCHBIRD_STORE_PASSWORD, FETCHBIRD_KEY_ALIAS, and FETCHBIRD_KEY_PASSWORD."
+            exit 1
+          fi
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Package split APKs, verify signatures & generate SHA256SUMS
+        id: package_assets
+        env:
+          TAG: ${{ steps.release_meta.outputs.tag }}
+        run: |
+          STAGE_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$STAGE_DIR"
+
+          ARM_SRC="android/app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          X64_SRC="android/app/build/outputs/apk/release/app-x86_64-release.apk"
+          ARM_OUT="$STAGE_DIR/FetchBird-${TAG}-arm64-v8a.apk"
+          X64_OUT="$STAGE_DIR/FetchBird-${TAG}-x86_64.apk"
+
+          cp "$ARM_SRC" "$ARM_OUT"
+          cp "$X64_SRC" "$X64_OUT"
+
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -r | head -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$ARM_OUT"
+            "$APKSIGNER" verify --verbose "$X64_OUT"
+          fi
+
+          (cd "$STAGE_DIR" && sha256sum "FetchBird-${TAG}-arm64-v8a.apk" "FetchBird-${TAG}-x86_64.apk" > SHA256SUMS.txt)
+          cat "$STAGE_DIR/SHA256SUMS.txt"
+          echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          STAGE_DIR: ${{ steps.package_assets.outputs.stage_dir }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$STAGE_DIR/FetchBird-${TAG}-arm64-v8a.apk" \
+              "$STAGE_DIR/FetchBird-${TAG}-x86_64.apk" \
+              "$STAGE_DIR/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$STAGE_DIR/FetchBird-${TAG}-arm64-v8a.apk" \
+              "$STAGE_DIR/FetchBird-${TAG}-x86_64.apk" \
+              "$STAGE_DIR/SHA256SUMS.txt" \
+              --title "FetchBird $TAG" \
+              --generate-notes
+          fi

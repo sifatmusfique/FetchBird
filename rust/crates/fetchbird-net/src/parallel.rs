@@ -254,6 +254,13 @@ impl RangeWorker {
             let resolver = Arc::new(PolicyAwareResolver::new(options.destination_policy));
             client_builder = client_builder.dns_resolver(resolver);
 
+            if let Some(ref proxy_cfg) = options.proxy {
+                let proxy = proxy_cfg
+                    .to_reqwest_proxy()
+                    .map_err(DownloadError::Network)?;
+                client_builder = client_builder.proxy(proxy);
+            }
+
             let client = client_builder
                 .build()
                 .map_err(DownloadError::from_reqwest)?;
@@ -661,6 +668,7 @@ impl RangeOrchestrator {
                     user_agent: self.options.user_agent.clone(),
                     custom_headers: self.options.custom_headers.clone(),
                     verify_ranges: true,
+                    proxy: self.options.proxy.clone(),
                 };
                 owned_meta = probe_url_with_options(url, probe_opts).await?;
                 &owned_meta

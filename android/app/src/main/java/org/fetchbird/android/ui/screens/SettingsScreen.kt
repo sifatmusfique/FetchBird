@@ -4,6 +4,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,11 +81,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.fetchbird.android.BuildConfig
+import org.fetchbird.android.R
 import org.fetchbird.android.core.security.CookieExportManager
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.data.preferences.ThemeMode
@@ -105,22 +108,22 @@ import org.fetchbird.android.ui.theme.FetchbirdType
 
 private data class SpeedLimitOption(
     val bytesPerSec: Long,
-    val label: String,
-    val description: String
+    @StringRes val labelRes: Int,
+    @StringRes val descriptionRes: Int
 )
 
 private val appearanceOptions = listOf(
-    ThemeMode.SYSTEM to "System default",
-    ThemeMode.LIGHT to "Light",
-    ThemeMode.DARK to "Dark"
+    ThemeMode.SYSTEM to R.string.settings_appearance_system,
+    ThemeMode.LIGHT to R.string.settings_appearance_light,
+    ThemeMode.DARK to R.string.settings_appearance_dark
 )
 
 private val speedLimitOptions = listOf(
-    SpeedLimitOption(0L, "Unlimited", "Use full available bandwidth"),
-    SpeedLimitOption(1024L * 1024L, "1 MB/s", "Gentle background transfers"),
-    SpeedLimitOption(5L * 1024L * 1024L, "5 MB/s", "Balanced for browsing and video calls"),
-    SpeedLimitOption(10L * 1024L * 1024L, "10 MB/s", "Fast transfers with mild headroom"),
-    SpeedLimitOption(25L * 1024L * 1024L, "25 MB/s", "High-speed wired or Wi-Fi cap")
+    SpeedLimitOption(0L, R.string.settings_speed_unlimited, R.string.settings_speed_unlimited_desc),
+    SpeedLimitOption(1024L * 1024L, R.string.settings_speed_1m_label, R.string.settings_speed_1m_desc),
+    SpeedLimitOption(5L * 1024L * 1024L, R.string.settings_speed_5m_label, R.string.settings_speed_5m_desc),
+    SpeedLimitOption(10L * 1024L * 1024L, R.string.settings_speed_10m_label, R.string.settings_speed_10m_desc),
+    SpeedLimitOption(25L * 1024L * 1024L, R.string.settings_speed_25m_label, R.string.settings_speed_25m_desc)
 )
 
 @Composable
@@ -158,7 +161,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    var extractorStatus by remember { mutableStateOf("YouTube, Instagram, TikTok, Facebook & more") }
+    var extractorStatus by remember { mutableStateOf(context.getString(R.string.settings_extractors_default)) }
     var updatingExtractors by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showSpeedLimitDialog by remember { mutableStateOf(false) }
@@ -168,7 +171,9 @@ fun SettingsScreen(
 
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var updateStatusText by remember { mutableStateOf("Installed: v${BuildConfig.VERSION_NAME}") }
+    var updateStatusText by remember {
+        mutableStateOf(context.getString(R.string.settings_update_installed_status, BuildConfig.VERSION_NAME))
+    }
     var downloadingUpdatePct by remember { mutableIntStateOf(-1) }
     var savedCookiesCount by remember { mutableIntStateOf(CookieExportManager.getSavedCookieCount(context)) }
 
@@ -193,9 +198,17 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 onExportBackup(uri).onSuccess { count ->
-                    Toast.makeText(context, "Exported backup ($count transfers)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.toast_backup_exported, count),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "Backup export failed", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        err.message ?: context.getString(R.string.toast_backup_export_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -207,29 +220,38 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 onImportBackup(uri).onSuccess { (dlCount, hdrCount) ->
-                    Toast.makeText(context, "Restored settings, $dlCount items & $hdrCount headers", Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.toast_backup_imported, dlCount, hdrCount),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "Backup import failed", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        err.message ?: context.getString(R.string.toast_backup_import_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
     }
 
     val appearanceLabel = when (settingsState.themeMode) {
-        ThemeMode.SYSTEM -> "System default"
-        ThemeMode.LIGHT -> "Light"
-        ThemeMode.DARK -> "Dark"
+        ThemeMode.SYSTEM -> stringResource(R.string.settings_appearance_system)
+        ThemeMode.LIGHT -> stringResource(R.string.settings_appearance_light)
+        ThemeMode.DARK -> stringResource(R.string.settings_appearance_dark)
     }
 
     val speedLimitLabel = speedLimitOptions.firstOrNull {
         it.bytesPerSec == settingsState.speedLimitBytesPerSec
-    }?.label ?: if (settingsState.speedLimitBytesPerSec <= 0L) "Unlimited"
-    else FormatUtils.formatSpeed(settingsState.speedLimitBytesPerSec)
+    }?.let { stringResource(it.labelRes) }
+        ?: if (settingsState.speedLimitBytesPerSec <= 0L) stringResource(R.string.settings_speed_unlimited)
+        else FormatUtils.formatSpeed(settingsState.speedLimitBytesPerSec)
 
     val scheduleSummary = if (settingsState.scheduleRules.enabled) {
         "${FormatUtils.formatHour(settingsState.scheduleRules.startHour)} – ${FormatUtils.formatHour(settingsState.scheduleRules.endHour)}"
     } else {
-        "Off"
+        stringResource(R.string.settings_schedule_off)
     }
 
     if (showAppearanceDialog) {
@@ -237,11 +259,11 @@ fun SettingsScreen(
             onDismissRequest = { showAppearanceDialog = false },
             containerColor = FetchbirdTokens.Surface,
             title = {
-                Text("Appearance", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface)
+                Text(stringResource(R.string.settings_appearance_title), style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)) {
-                    appearanceOptions.forEach { (mode, label) ->
+                    appearanceOptions.forEach { (mode, labelRes) ->
                         val selected = settingsState.themeMode == mode
                         Row(
                             modifier = Modifier
@@ -264,7 +286,7 @@ fun SettingsScreen(
                                 )
                             )
                             Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
-                            Text(label, style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface)
+                            Text(stringResource(labelRes), style = FetchbirdType.Body, color = FetchbirdTokens.OnSurface)
                         }
                     }
                 }
@@ -274,7 +296,7 @@ fun SettingsScreen(
                     onClick = { showAppearanceDialog = false },
                     modifier = Modifier.defaultMinSize(minHeight = FetchBirdDimensions.MinTouchTarget)
                 ) {
-                    Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                    Text(stringResource(R.string.action_close), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                 }
             }
         )
@@ -285,7 +307,7 @@ fun SettingsScreen(
             onDismissRequest = { showSpeedLimitDialog = false },
             containerColor = FetchbirdTokens.Surface,
             title = {
-                Text("Download speed limit", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface)
+                Text(stringResource(R.string.settings_speed_limit_title), style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)) {
@@ -313,8 +335,8 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                             Column {
-                                Text(option.label, style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
-                                Text(option.description, style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                Text(stringResource(option.labelRes), style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                                Text(stringResource(option.descriptionRes), style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
                             }
                         }
                     }
@@ -325,7 +347,7 @@ fun SettingsScreen(
                     onClick = { showSpeedLimitDialog = false },
                     modifier = Modifier.defaultMinSize(minHeight = FetchBirdDimensions.MinTouchTarget)
                 ) {
-                    Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                    Text(stringResource(R.string.action_close), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                 }
             }
         )
@@ -338,11 +360,12 @@ fun SettingsScreen(
         var portText by remember { mutableStateOf(settingsState.proxyConfig.port.toString()) }
         var username by remember { mutableStateOf(settingsState.proxyConfig.username) }
         var password by remember { mutableStateOf(settingsState.proxyConfig.password) }
+        var proxyError by remember { mutableStateOf<String?>(null) }
 
         AlertDialog(
             onDismissRequest = { showProxyDialog = false },
             containerColor = FetchbirdTokens.Surface,
-            title = { Text("Proxy settings", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface) },
+            title = { Text(stringResource(R.string.settings_proxy_dialog_title), style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                     Row(
@@ -350,10 +373,13 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Use proxy", style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
+                        Text(stringResource(R.string.settings_proxy_use), style = FetchbirdType.ItemTitle, color = FetchbirdTokens.OnSurface)
                         Switch(
                             checked = enabled,
-                            onCheckedChange = { enabled = it },
+                            onCheckedChange = {
+                                enabled = it
+                                proxyError = null
+                            },
                             colors = SwitchDefaults.colors(checkedThumbColor = FetchbirdTokens.OnPrimary, checkedTrackColor = FetchbirdTokens.Primary)
                         )
                     }
@@ -374,27 +400,54 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    ProxyInputField(value = host, onValueChange = { host = it }, placeholder = "Host (e.g. 127.0.0.1)")
+                    ProxyInputField(
+                        value = host,
+                        onValueChange = {
+                            host = it
+                            proxyError = null
+                        },
+                        placeholder = stringResource(R.string.settings_proxy_host_hint)
+                    )
                     ProxyInputField(
                         value = portText,
-                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                        placeholder = "Port (e.g. 8080)",
+                        onValueChange = {
+                            portText = it.filter(Char::isDigit).take(5)
+                            proxyError = null
+                        },
+                        placeholder = stringResource(R.string.settings_proxy_port_hint),
                         keyboardType = KeyboardType.Number
                     )
-                    ProxyInputField(value = username, onValueChange = { username = it }, placeholder = "Username (optional)")
-                    ProxyInputField(value = password, onValueChange = { password = it }, placeholder = "Password (optional)", isPassword = true)
+                    ProxyInputField(value = username, onValueChange = { username = it }, placeholder = stringResource(R.string.settings_proxy_username_hint))
+                    ProxyInputField(value = password, onValueChange = { password = it }, placeholder = stringResource(R.string.settings_proxy_password_hint), isPassword = true)
+                    if (proxyError != null) {
+                        Text(
+                            text = proxyError!!,
+                            style = FetchbirdType.Supporting,
+                            color = FetchbirdTokens.Error
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val port = (portText.toIntOrNull() ?: 8080).coerceIn(1, 65535)
+                        val trimmedHost = host.trim()
+                        val parsedPort = portText.toIntOrNull()
+                        if (enabled && trimmedHost.isEmpty()) {
+                            proxyError = context.getString(R.string.settings_proxy_error_host)
+                            return@TextButton
+                        }
+                        if (enabled && (parsedPort == null || parsedPort !in 1..65535)) {
+                            proxyError = context.getString(R.string.settings_proxy_error_port)
+                            return@TextButton
+                        }
+                        val safePort = (parsedPort ?: 8080).coerceIn(1, 65535)
                         onUpdateProxy(
                             ProxyConfig(
                                 enabled = enabled,
                                 type = proxyType,
-                                host = host.trim(),
-                                port = port,
+                                host = trimmedHost,
+                                port = safePort,
                                 username = username.trim(),
                                 password = password
                             )
@@ -402,12 +455,12 @@ fun SettingsScreen(
                         showProxyDialog = false
                     }
                 ) {
-                    Text("Save", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                    Text(stringResource(R.string.action_save), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showProxyDialog = false }) {
-                    Text("Cancel", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                    Text(stringResource(R.string.action_cancel), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
                 }
             }
         )
@@ -417,10 +470,10 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showBackupDialog = false },
             containerColor = FetchbirdTokens.Surface,
-            title = { Text("Backup & restore", style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface) },
+            title = { Text(stringResource(R.string.settings_backup_title), style = FetchbirdType.SectionHeading, color = FetchbirdTokens.OnSurface) },
             text = {
                 Text(
-                    "Export settings, transfer history, schedules, and non-secret headers to a portable JSON file, or restore from an existing backup.",
+                    stringResource(R.string.settings_backup_dialog_desc),
                     style = FetchbirdType.BodySm,
                     color = FetchbirdTokens.OnSurfaceVariant
                 )
@@ -432,7 +485,7 @@ fun SettingsScreen(
                         exportBackupLauncher.launch("fetchbird-backup-${System.currentTimeMillis() / 1000}.json")
                     }
                 ) {
-                    Text("Export JSON", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                    Text(stringResource(R.string.settings_backup_export_json), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                 }
             },
             dismissButton = {
@@ -443,10 +496,10 @@ fun SettingsScreen(
                             importBackupLauncher.launch(arrayOf("application/json", "*/*"))
                         }
                     ) {
-                        Text("Import JSON", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
+                        Text(stringResource(R.string.settings_backup_import_json), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.Primary)
                     }
                     TextButton(onClick = { showBackupDialog = false }) {
-                        Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                        Text(stringResource(R.string.action_close), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
                     }
                 }
             }
@@ -460,7 +513,11 @@ fun SettingsScreen(
             containerColor = FetchbirdTokens.Surface,
             title = {
                 Text(
-                    text = if (info.isUpdateAvailable) "Update v${info.latestVersion} available" else "You're up to date",
+                    text = if (info.isUpdateAvailable) {
+                        stringResource(R.string.settings_update_available_title, info.latestVersion)
+                    } else {
+                        stringResource(R.string.settings_update_uptodate_title)
+                    },
                     style = FetchbirdType.SectionHeading,
                     color = FetchbirdTokens.OnSurface
                 )
@@ -468,7 +525,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)) {
                     Text(
-                        text = "Installed: v${info.currentVersion} · Latest: v${info.latestVersion}",
+                        text = stringResource(R.string.settings_update_versions_line, info.currentVersion, info.latestVersion),
                         style = FetchbirdType.MonoMetricSm,
                         color = FetchbirdTokens.OnSurfaceVariant
                     )
@@ -483,9 +540,14 @@ fun SettingsScreen(
                         LinearProgressIndicator(
                             progress = { downloadingUpdatePct / 100f },
                             modifier = Modifier.fillMaxWidth(),
+                            color = FetchbirdTokens.Primary,
+                            drawStopIndicator = {}
+                        )
+                        Text(
+                            stringResource(R.string.settings_update_downloading_pct, downloadingUpdatePct),
+                            style = FetchbirdType.Supporting,
                             color = FetchbirdTokens.Primary
                         )
-                        Text("Downloading APK ($downloadingUpdatePct%)...", style = FetchbirdType.Supporting, color = FetchbirdTokens.Primary)
                     }
                 }
             },
@@ -507,13 +569,20 @@ fun SettingsScreen(
                                     AppUpdateChecker.launchApkInstaller(context, apkFile)
                                 }.onFailure { err ->
                                     downloadingUpdatePct = -1
-                                    Toast.makeText(context, err.message ?: "Update download failed", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: context.getString(R.string.toast_update_download_failed),
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 }
                             }
                         }
                     ) {
                         Text(
-                            text = if (downloadingUpdatePct >= 0) "Downloading..." else "Download & install",
+                            text = stringResource(
+                                if (downloadingUpdatePct >= 0) R.string.settings_update_downloading
+                                else R.string.settings_update_download_install
+                            ),
                             style = FetchbirdType.ButtonLabel,
                             color = FetchbirdTokens.Primary
                         )
@@ -522,7 +591,7 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(enabled = downloadingUpdatePct < 0, onClick = { showUpdateDialog = false }) {
-                    Text("Close", style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
+                    Text(stringResource(R.string.action_close), style = FetchbirdType.ButtonLabel, color = FetchbirdTokens.OnSurfaceVariant)
                 }
             }
         )
@@ -543,26 +612,26 @@ fun SettingsScreen(
     ) {
         // General
         item(key = "sec_general", contentType = "settings_group") {
-            SettingsGroup(title = "General") {
+            SettingsGroup(title = stringResource(R.string.settings_group_general)) {
                 SettingsRow(
-                    title = "Appearance",
-                    subtitle = "Choose light, dark, or match your system",
+                    title = stringResource(R.string.settings_appearance_title),
+                    subtitle = stringResource(R.string.settings_appearance_subtitle),
                     valueText = appearanceLabel,
                     icon = Icons.Outlined.BrightnessMedium,
                     onClick = { showAppearanceDialog = true }
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Download folder",
+                    title = stringResource(R.string.settings_folder_title),
                     subtitle = settingsState.defaultSafDisplayPath,
-                    valueText = "Change",
+                    valueText = stringResource(R.string.settings_change),
                     icon = Icons.Outlined.FolderOpen,
                     onClick = onPickSafDirectory
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Permissions & background setup",
-                    subtitle = "Notifications, folder access, and battery optimization",
+                    title = stringResource(R.string.settings_permissions_title),
+                    subtitle = stringResource(R.string.settings_permissions_subtitle),
                     icon = Icons.Outlined.NotificationsActive,
                     onClick = onOpenOnboarding
                 )
@@ -571,7 +640,7 @@ fun SettingsScreen(
 
         // Downloads
         item(key = "sec_downloads", contentType = "settings_group") {
-            SettingsGroup(title = "Downloads") {
+            SettingsGroup(title = stringResource(R.string.settings_group_downloads)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -595,12 +664,12 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(FetchBirdSpacing.Md))
                         Column {
                             Text(
-                                text = "Connections per download",
+                                text = stringResource(R.string.settings_connections_title),
                                 style = FetchbirdType.ItemTitle,
                                 color = FetchbirdTokens.OnSurface
                             )
                             Text(
-                                text = "Parallel connections (1–16)",
+                                text = stringResource(R.string.settings_connections_subtitle),
                                 style = FetchbirdType.Supporting,
                                 color = FetchbirdTokens.OnSurfaceVariant
                             )
@@ -628,7 +697,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Remove,
-                                    contentDescription = "Decrease connections per download",
+                                    contentDescription = stringResource(R.string.cd_decrease_connections),
                                     tint = if (settingsState.defaultThreadsPerTask > 1) FetchbirdTokens.OnSurface else FetchbirdTokens.Outline
                                 )
                             }
@@ -658,7 +727,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
-                                    contentDescription = "Increase connections per download",
+                                    contentDescription = stringResource(R.string.cd_increase_connections),
                                     tint = if (settingsState.defaultThreadsPerTask < 16) FetchbirdTokens.OnSurface else FetchbirdTokens.Outline
                                 )
                             }
@@ -669,8 +738,8 @@ fun SettingsScreen(
                 SettingsDivider()
 
                 SettingsToggleRow(
-                    title = "Dynamic segment balancing",
-                    subtitle = "Automatically split slow or idle segments across active connections",
+                    title = stringResource(R.string.settings_dynamic_balance_title),
+                    subtitle = stringResource(R.string.settings_dynamic_balance_subtitle),
                     icon = Icons.Outlined.Tune,
                     checked = settingsState.dynamicRangeReallocation,
                     onCheckedChange = onToggleDynamicRealloc
@@ -679,8 +748,8 @@ fun SettingsScreen(
                 SettingsDivider()
 
                 SettingsToggleRow(
-                    title = "Preallocate disk space",
-                    subtitle = "Check storage availability and reserve file size before starting",
+                    title = stringResource(R.string.settings_prealloc_title),
+                    subtitle = stringResource(R.string.settings_prealloc_subtitle),
                     icon = Icons.Outlined.SdStorage,
                     checked = settingsState.preallocateDiskSpace,
                     onCheckedChange = onTogglePrealloc
@@ -689,8 +758,8 @@ fun SettingsScreen(
                 SettingsDivider()
 
                 SettingsToggleRow(
-                    title = "Auto-categorize by file type",
-                    subtitle = "Sort Video, Audio, APKs, Archives & Documents into subfolders",
+                    title = stringResource(R.string.settings_auto_categorize_title),
+                    subtitle = stringResource(R.string.settings_auto_categorize_subtitle),
                     icon = Icons.Outlined.Category,
                     checked = settingsState.autoCategorizeByType,
                     onCheckedChange = onToggleAutoCategorize
@@ -699,8 +768,8 @@ fun SettingsScreen(
                 SettingsDivider()
 
                 SettingsToggleRow(
-                    title = "Auto-extract ZIP archives",
-                    subtitle = "Unpack completed .zip files cleanly into FetchBird folders",
+                    title = stringResource(R.string.settings_auto_extract_title),
+                    subtitle = stringResource(R.string.settings_auto_extract_subtitle),
                     icon = Icons.Outlined.FolderZip,
                     checked = settingsState.autoExtractArchives,
                     onCheckedChange = onToggleAutoExtractArchives
@@ -709,8 +778,8 @@ fun SettingsScreen(
                 SettingsDivider()
 
                 SettingsToggleRow(
-                    title = "Generate .sha256 sidecar files",
-                    subtitle = "Save a checksum manifest alongside completed downloads",
+                    title = stringResource(R.string.settings_sha256_sidecar_title),
+                    subtitle = stringResource(R.string.settings_sha256_sidecar_subtitle),
                     icon = Icons.Outlined.Tag,
                     checked = settingsState.autoGenerateSha256Manifest,
                     onCheckedChange = onToggleSha256Sidecar
@@ -719,9 +788,9 @@ fun SettingsScreen(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = "Social media extractors",
+                    title = stringResource(R.string.settings_extractors_title),
                     subtitle = extractorStatus,
-                    valueText = if (updatingExtractors) "Updating..." else "Update",
+                    valueText = stringResource(if (updatingExtractors) R.string.settings_updating else R.string.settings_update_action),
                     icon = Icons.Outlined.VideoLibrary,
                     enabled = !updatingExtractors,
                     showChevron = false,
@@ -730,8 +799,9 @@ fun SettingsScreen(
                             updatingExtractors = true
                             extractorStatus = runCatching { onUpdateExtractors() }
                                 .getOrElse { err ->
-                                    val hint = err.message?.trim()?.take(48)?.takeIf { it.isNotBlank() } ?: "check network"
-                                    "Update failed ($hint); using built-in version"
+                                    val hint = err.message?.trim()?.take(48)?.takeIf { it.isNotBlank() }
+                                        ?: context.getString(R.string.settings_extractors_network_hint)
+                                    context.getString(R.string.settings_extractors_failed, hint)
                                 }
                             updatingExtractors = false
                         }
@@ -742,35 +812,39 @@ fun SettingsScreen(
 
         // Media & social
         item(key = "sec_media_social", contentType = "settings_group") {
-            SettingsGroup(title = "Media & social") {
+            SettingsGroup(title = stringResource(R.string.settings_group_media_social)) {
                 SettingsToggleRow(
-                    title = "Embed metadata & cover art",
-                    subtitle = "Attach title tags, chapters, and album/video thumbnail",
+                    title = stringResource(R.string.settings_embed_metadata_title),
+                    subtitle = stringResource(R.string.settings_embed_metadata_subtitle),
                     icon = Icons.Outlined.VideoLibrary,
                     checked = settingsState.embedMediaMetadata,
                     onCheckedChange = onToggleEmbedMetadata
                 )
                 SettingsDivider()
                 SettingsToggleRow(
-                    title = "Embed subtitles",
-                    subtitle = "Download and mux available captions into MP4/MKV videos",
+                    title = stringResource(R.string.settings_embed_subtitles_title),
+                    subtitle = stringResource(R.string.settings_embed_subtitles_subtitle),
                     icon = Icons.Outlined.Subtitles,
                     checked = settingsState.embedSubtitles,
                     onCheckedChange = onToggleEmbedSubtitles
                 )
                 SettingsDivider()
                 SettingsToggleRow(
-                    title = "Skip YouTube sponsors",
-                    subtitle = "Remove sponsor, intro, outro & self-promo segments",
+                    title = stringResource(R.string.settings_sponsorblock_title),
+                    subtitle = stringResource(R.string.settings_sponsorblock_subtitle),
                     icon = Icons.Outlined.Tune,
                     checked = settingsState.sponsorBlockEnabled,
                     onCheckedChange = onToggleSponsorBlock
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Social sign-in cookies",
-                    subtitle = "Authenticate YouTube/Instagram/X for private downloads",
-                    valueText = if (savedCookiesCount > 0) "$savedCookiesCount saved" else "Open",
+                    title = stringResource(R.string.settings_social_cookies_title),
+                    subtitle = stringResource(R.string.settings_social_cookies_subtitle),
+                    valueText = if (savedCookiesCount > 0) {
+                        stringResource(R.string.settings_cookies_saved, savedCookiesCount)
+                    } else {
+                        stringResource(R.string.settings_action_open)
+                    },
                     icon = Icons.Outlined.Key,
                     onClick = onOpenSocialCookies
                 )
@@ -779,34 +853,38 @@ fun SettingsScreen(
 
         // Network & scheduling
         item(key = "sec_network", contentType = "settings_group") {
-            SettingsGroup(title = "Network & scheduling") {
+            SettingsGroup(title = stringResource(R.string.settings_group_network)) {
                 SettingsRow(
-                    title = "Download speed limit",
-                    subtitle = "Cap total download speed across active tasks",
+                    title = stringResource(R.string.settings_speed_limit_title),
+                    subtitle = stringResource(R.string.settings_speed_limit_subtitle),
                     valueText = speedLimitLabel,
                     icon = Icons.Outlined.Speed,
                     onClick = { showSpeedLimitDialog = true }
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Proxy (HTTP / SOCKS5)",
-                    subtitle = "Route direct, yt-dlp & torrent traffic through a proxy",
-                    valueText = settingsState.proxyConfig.summaryLabel(),
+                    title = stringResource(R.string.settings_proxy_title),
+                    subtitle = stringResource(R.string.settings_proxy_subtitle),
+                    valueText = if (settingsState.proxyConfig.isActive) {
+                        settingsState.proxyConfig.summaryLabel()
+                    } else {
+                        stringResource(R.string.settings_schedule_off)
+                    },
                     icon = Icons.Outlined.VpnLock,
                     onClick = { showProxyDialog = true }
                 )
                 SettingsDivider()
                 SettingsToggleRow(
-                    title = "Require Wi-Fi for large files",
-                    subtitle = "Pause files larger than 50 MB when on mobile data",
+                    title = stringResource(R.string.settings_wifi_large_title),
+                    subtitle = stringResource(R.string.settings_wifi_large_subtitle),
                     icon = Icons.Outlined.Wifi,
                     checked = settingsState.wifiOnlyLargeFiles,
                     onCheckedChange = onToggleWifiOnlyLarge
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Scheduled downloads",
-                    subtitle = "Off-peak window and charging rules",
+                    title = stringResource(R.string.settings_scheduled_title),
+                    subtitle = stringResource(R.string.settings_scheduled_subtitle),
                     valueText = scheduleSummary,
                     icon = Icons.Outlined.Schedule,
                     onClick = onOpenScheduledRules
@@ -816,24 +894,24 @@ fun SettingsScreen(
 
         // Privacy & security
         item(key = "sec_privacy", contentType = "settings_group") {
-            SettingsGroup(title = "Privacy & security") {
+            SettingsGroup(title = stringResource(R.string.settings_group_privacy)) {
                 SettingsRow(
-                    title = "Saved logins & cookies",
-                    subtitle = "Encrypted credentials for protected downloads",
+                    title = stringResource(R.string.settings_saved_logins_title),
+                    subtitle = stringResource(R.string.settings_saved_logins_subtitle),
                     icon = Icons.Outlined.VpnKey,
                     onClick = onOpenAuthVault
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Custom headers & tokens",
-                    subtitle = "Origin-scoped authorization headers",
+                    title = stringResource(R.string.settings_custom_headers_title),
+                    subtitle = stringResource(R.string.settings_custom_headers_subtitle),
                     icon = Icons.Outlined.Http,
                     onClick = onOpenBearerHeaders
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Offline-first privacy",
-                    subtitle = "No analytics, tracking, or remote telemetry",
+                    title = stringResource(R.string.settings_offline_privacy_title),
+                    subtitle = stringResource(R.string.settings_offline_privacy_subtitle),
                     icon = Icons.Outlined.VerifiedUser,
                     showChevron = false
                 )
@@ -842,32 +920,32 @@ fun SettingsScreen(
 
         // Advanced
         item(key = "sec_advanced", contentType = "settings_group") {
-            SettingsGroup(title = "Advanced") {
+            SettingsGroup(title = stringResource(R.string.settings_group_advanced)) {
                 SettingsRow(
-                    title = "Global connection limit",
-                    subtitle = "Managed automatically by the download engine",
-                    valueText = "${settingsState.globalConnectionCap} max",
+                    title = stringResource(R.string.settings_global_conn_title),
+                    subtitle = stringResource(R.string.settings_global_conn_subtitle),
+                    valueText = stringResource(R.string.settings_global_conn_value, settingsState.globalConnectionCap),
                     icon = Icons.Outlined.Security,
                     showChevron = false
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Two-tier atomic staging",
-                    subtitle = "Stages downloads privately before saving to your folder",
+                    title = stringResource(R.string.settings_staging_title),
+                    subtitle = stringResource(R.string.settings_staging_subtitle),
                     icon = Icons.Outlined.SdStorage,
                     showChevron = false
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Backup & restore",
-                    subtitle = "Export or import settings and download history JSON",
+                    title = stringResource(R.string.settings_backup_title),
+                    subtitle = stringResource(R.string.settings_backup_subtitle),
                     icon = Icons.Outlined.Backup,
                     onClick = { showBackupDialog = true }
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Diagnostic logs & export",
-                    subtitle = "Inspect engine events and export redacted bundles",
+                    title = stringResource(R.string.settings_diag_export_title),
+                    subtitle = stringResource(R.string.settings_diag_export_subtitle),
                     icon = Icons.Outlined.Terminal,
                     onClick = onOpenDiagnostics
                 )
@@ -876,39 +954,42 @@ fun SettingsScreen(
 
         // About
         item(key = "sec_about", contentType = "settings_group") {
-            SettingsGroup(title = "About") {
+            SettingsGroup(title = stringResource(R.string.settings_group_about)) {
                 SettingsRow(
-                    title = "FetchBird",
-                    subtitle = "$rustEngineVersion · Apache-2.0 license",
-                    valueText = "v${BuildConfig.VERSION_NAME}",
+                    title = stringResource(R.string.app_name),
+                    subtitle = stringResource(R.string.settings_about_license_line, rustEngineVersion),
+                    valueText = stringResource(R.string.settings_version_tag, BuildConfig.VERSION_NAME),
                     icon = Icons.Outlined.Info,
                     showChevron = false
                 )
                 SettingsDivider()
                 SettingsRow(
-                    title = "Check for updates",
+                    title = stringResource(R.string.settings_check_updates_title),
                     subtitle = updateStatusText,
-                    valueText = if (checkingUpdate) "Checking..." else "Check",
+                    valueText = stringResource(if (checkingUpdate) R.string.settings_checking else R.string.settings_check_action),
                     icon = Icons.Outlined.SystemUpdate,
                     enabled = !checkingUpdate,
                     showChevron = false,
                     onClick = {
                         scope.launch {
                             checkingUpdate = true
-                            updateStatusText = "Checking GitHub releases..."
+                            updateStatusText = context.getString(R.string.settings_update_checking_github)
                             AppUpdateChecker.checkForUpdate(
                                 currentVersion = BuildConfig.VERSION_NAME,
                                 proxy = settingsState.proxyConfig.toJavaProxy()
                             ).onSuccess { info ->
                                 updateInfo = info
                                 updateStatusText = if (info.isUpdateAvailable) {
-                                    "Update available: v${info.latestVersion}"
+                                    context.getString(R.string.settings_update_available_status, info.latestVersion)
                                 } else {
-                                    "Up to date (v${info.currentVersion})"
+                                    context.getString(R.string.settings_update_uptodate_status, info.currentVersion)
                                 }
                                 showUpdateDialog = true
                             }.onFailure { err ->
-                                updateStatusText = "Check failed (${err.message?.take(36) ?: "offline"})"
+                                updateStatusText = context.getString(
+                                    R.string.settings_update_check_failed,
+                                    err.message?.take(36) ?: context.getString(R.string.settings_offline)
+                                )
                             }
                             checkingUpdate = false
                         }

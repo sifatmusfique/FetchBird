@@ -47,15 +47,19 @@ class SecurityAndRedactionTest {
 
     @Test
     fun diagnosticsRedactorMasksTokensSignedUrlsIpsAndPaths() {
-        val raw = "GET https://192.168.1.45/file.zip?X-Amz-Signature=deadbeef Authorization: Bearer eyJ123.456.789 /storage/emulated/0/Download/secret.iso"
+        val raw = "GET https://192.168.1.45/file.zip?X-Amz-Signature=deadbeef Authorization: Bearer eyJ123.456.789 /storage/emulated/0/Download/FetchBird/secret.iso content://com.android.externalstorage.documents/tree/primary%3ADownload%2Fsecret.mkv [2001:db8::1]:443 at 12:34:56"
         val redacted = DiagnosticsRedactor.redact(raw, redactTokens = true, maskHostIpAndSignatures = true, anonymizePaths = true)
         assertFalse(redacted.contains("deadbeef"))
         assertFalse(redacted.contains("eyJ123"))
         assertFalse(redacted.contains("192.168.1.45"))
-        assertFalse(redacted.contains("/storage/emulated/0/Download/secret.iso"))
+        assertFalse(redacted.contains("2001:db8::1"))
+        assertFalse(redacted.contains("secret.iso"))
+        assertFalse(redacted.contains("secret.mkv"))
+        assertFalse(redacted.contains("/storage/emulated/0/Download/FetchBird/secret.iso"))
         assertTrue(redacted.contains("[REDACTED_SECRET]"))
         assertTrue(redacted.contains("[REDACTED_SIG]"))
         assertTrue(redacted.contains("[REDACTED_IP]"))
         assertTrue(redacted.contains("path://uuid-"))
+        assertTrue(redacted.contains("12:34:56"))
     }
 }

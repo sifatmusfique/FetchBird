@@ -131,6 +131,7 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.profileinstaller)
     implementation("net.java.dev.jna:jna:5.16.0@aar")
     testImplementation(libs.net.java.dev.jna)
     implementation(libs.kotlinx.coroutines.android)

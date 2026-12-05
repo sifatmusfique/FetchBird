@@ -75,7 +75,7 @@ interface SegmentDao {
 
 @Dao
 interface TransferEventDao {
-    @Query("SELECT * FROM transfer_events ORDER BY occurred_at DESC LIMIT 100")
+    @Query("SELECT * FROM transfer_events ORDER BY occurred_at DESC LIMIT 500")
     fun observeRecentEvents(): Flow<List<TransferEventEntity>>
 
     @Query("SELECT * FROM transfer_events ORDER BY occurred_at DESC")
@@ -86,6 +86,9 @@ interface TransferEventDao {
 
     @Insert
     suspend fun insert(event: TransferEventEntity)
+
+    @Query("DELETE FROM transfer_events WHERE id NOT IN (SELECT id FROM transfer_events ORDER BY occurred_at DESC LIMIT :keepCount)")
+    suspend fun pruneOldest(keepCount: Int = 10_000)
 
     @Query("DELETE FROM transfer_events")
     suspend fun purgeAll()

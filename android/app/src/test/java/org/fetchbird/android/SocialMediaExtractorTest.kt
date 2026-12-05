@@ -186,4 +186,36 @@ class SocialMediaExtractorTest {
         assertEquals(28_000_000L, options.first { it.id == "1080p" }.approxSizeBytes)
         assertEquals(3_000_000L, options.first { it.id == "audio_m4a" }.approxSizeBytes)
     }
+
+    @Test
+    fun `assigns maxFps per video resolution tier and leaves audio fps null`() {
+        val raw = listOf(
+            SocialRawFormat(height = 2160, ext = "webm", hasVideo = true, hasAudio = false, fileSizeBytes = 120_000_000L, fps = 60),
+            SocialRawFormat(height = 1080, ext = "mp4", hasVideo = true, hasAudio = false, fileSizeBytes = 40_000_000L, fps = 60),
+            SocialRawFormat(height = 720, ext = "mp4", hasVideo = true, hasAudio = false, fileSizeBytes = 20_000_000L, fps = 60),
+            SocialRawFormat(height = 480, ext = "mp4", hasVideo = true, hasAudio = false, fileSizeBytes = 10_000_000L, fps = 30),
+            SocialRawFormat(height = 360, ext = "mp4", hasVideo = true, hasAudio = false, fileSizeBytes = 6_000_000L, fps = 30),
+            SocialRawFormat(height = 0, ext = "m4a", hasVideo = false, hasAudio = true, fileSizeBytes = 2_000_000L, abrKbps = 128)
+        )
+        val options = SocialUrlClassifier.buildFormatOptions(raw, durationSeconds = 120L)
+        assertEquals(60, options.first { it.id == "best_hd" }.maxFps)
+        assertEquals(60, options.first { it.id == "2160p" }.maxFps)
+        assertEquals(60, options.first { it.id == "1080p" }.maxFps)
+        assertEquals(60, options.first { it.id == "720p" }.maxFps)
+        assertEquals(30, options.first { it.id == "480p" }.maxFps)
+        assertEquals(30, options.first { it.id == "360p" }.maxFps)
+        assertEquals(null, options.first { it.id == "audio_m4a" }.maxFps)
+        assertEquals(null, options.first { it.id == "audio_mp3_320" }.maxFps)
+    }
+
+    @Test
+    fun `extracts youtube video ids from watch short shorts live embed and rejects playlist only urls`() {
+        assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://www.youtube.com/watch?v=LXb3EKWsInQ&feature=share"))
+        assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://youtu.be/LXb3EKWsInQ?si=abc"))
+        assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://youtube.com/shorts/LXb3EKWsInQ"))
+        assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://m.youtube.com/live/LXb3EKWsInQ"))
+        assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://www.youtube-nocookie.com/embed/LXb3EKWsInQ"))
+        assertEquals(null, SocialUrlClassifier.extractYouTubeVideoId("https://www.youtube.com/playlist?list=PL1234567890"))
+        assertEquals(null, SocialUrlClassifier.extractYouTubeVideoId("https://vimeo.com/123456"))
+    }
 }

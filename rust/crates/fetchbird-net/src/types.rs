@@ -1,5 +1,6 @@
 //! Data models, metadata structures, and options for HTTP probing.
 
+use crate::proxy::ProxyConfig;
 use reqwest::header::HeaderMap;
 use std::time::Duration;
 
@@ -182,6 +183,8 @@ pub struct ProbeOptions {
     pub destination_policy: NetworkDestinationPolicy,
     /// Additional custom HTTP headers to include with probe requests.
     pub custom_headers: HeaderMap,
+    /// Optional HTTP / HTTPS / SOCKS5 proxy configuration. Default: None (direct).
+    pub proxy: Option<ProxyConfig>,
 }
 
 impl Default for ProbeOptions {
@@ -194,6 +197,7 @@ impl Default for ProbeOptions {
             verify_ranges: true,
             destination_policy: NetworkDestinationPolicy::default(),
             custom_headers: HeaderMap::new(),
+            proxy: None,
         }
     }
 }
@@ -239,6 +243,11 @@ impl ProbeOptions {
         value: reqwest::header::HeaderValue,
     ) -> Self {
         self.custom_headers.insert(name, value);
+        self
+    }
+
+    pub fn with_proxy(mut self, proxy: ProxyConfig) -> Self {
+        self.proxy = Some(proxy);
         self
     }
 }

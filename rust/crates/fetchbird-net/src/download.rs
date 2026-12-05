@@ -25,6 +25,7 @@ use crate::adaptive::AdaptiveConfig;
 use crate::error::ProbeError;
 use crate::filename::extract_suggested_filename;
 use crate::probe::{check_destination_policy, probe_url_with_options};
+use crate::proxy::ProxyConfig;
 use crate::rate_limit::TokenBucketRateLimiter;
 use crate::redact::{redact_url, redact_url_or_text};
 use crate::resolver::PolicyAwareResolver;
@@ -221,6 +222,8 @@ pub struct DownloadOptions {
     pub rate_limiter: Option<Arc<TokenBucketRateLimiter>>,
     /// Adaptive scheduler configuration.
     pub adaptive_config: AdaptiveConfig,
+    /// Optional HTTP / HTTPS / SOCKS5 proxy configuration. Default: None (direct).
+    pub proxy: Option<ProxyConfig>,
 }
 
 impl Default for DownloadOptions {
@@ -238,6 +241,7 @@ impl Default for DownloadOptions {
             rate_limit_bps: None,
             rate_limiter: None,
             adaptive_config: AdaptiveConfig::default(),
+            proxy: None,
         }
     }
 }
@@ -310,6 +314,11 @@ impl DownloadOptions {
         self.adaptive_config = config;
         self
     }
+
+    pub fn with_proxy(mut self, proxy: ProxyConfig) -> Self {
+        self.proxy = Some(proxy);
+        self
+    }
 }
 
 /// Asynchronous streaming download worker.
@@ -365,6 +374,13 @@ impl DownloadWorker {
             builder = builder.timeout(req_to);
         }
 
+        if let Some(ref proxy_cfg) = options.proxy {
+            let proxy = proxy_cfg
+                .to_reqwest_proxy()
+                .map_err(DownloadError::Network)?;
+            builder = builder.proxy(proxy);
+        }
+
         let client = builder
             .build()
             .map_err(|e| DownloadError::Network(format!("Failed to build download client: {e}")))?;
@@ -395,6 +411,7 @@ impl DownloadWorker {
             .with_destination_policy(self.options.destination_policy)
             .with_verify_ranges(false);
         probe_options.custom_headers = self.options.custom_headers.clone();
+        probe_options.proxy = self.options.proxy.clone();
 
         let probe_meta: Option<HttpMetadata> = tokio::select! {
             biased;

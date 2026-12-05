@@ -2,6 +2,7 @@ android/.gradle/
 android/.kotlin/
 android/build/
 android/app/build/
+android/benchmark/build/
 android/local.properties
 rust/target/
 .idea/

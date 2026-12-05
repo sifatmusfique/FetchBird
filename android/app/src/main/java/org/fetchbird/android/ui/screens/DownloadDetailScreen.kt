@@ -25,7 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Http
@@ -53,9 +55,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.fetchbird.android.R
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.domain.model.SegmentState
@@ -98,7 +102,8 @@ fun DownloadDetailScreen(
     onOpenIntegrity: (String) -> Unit,
     onOpenAuthVault: (String, String) -> Unit,
     onOpenBearerHeaders: (String, String) -> Unit,
-    onOpenConflict: (String) -> Unit
+    onOpenConflict: (String) -> Unit,
+    isEmbeddedPane: Boolean = false
 ) {
     val context = LocalContext.current
     var showCancelDialog by remember { mutableStateOf(false) }
@@ -109,7 +114,37 @@ fun DownloadDetailScreen(
     Scaffold(
         containerColor = FetchbirdTokens.Background,
         topBar = {
-            FetchbirdStackTopBar(title = "Download details", onBack = onBack)
+            if (isEmbeddedPane) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(start = FetchBirdSpacing.Lg, end = FetchBirdSpacing.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.screen_download_details),
+                        style = FetchbirdType.SectionHeading,
+                        color = FetchbirdTokens.OnSurface
+                    )
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.cd_close_details),
+                            tint = FetchbirdTokens.OnSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                FetchbirdStackTopBar(
+                    title = stringResource(R.string.screen_download_details),
+                    onBack = onBack
+                )
+            }
         }
     ) { innerPadding ->
         if (item == null) {
@@ -201,7 +236,8 @@ fun DownloadDetailScreen(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
                             color = if (isCompleted) FetchbirdTokens.StatusSuccess else FetchbirdTokens.Primary,
-                            trackColor = FetchbirdTokens.SurfaceContainer
+                            trackColor = FetchbirdTokens.SurfaceContainer,
+                            drawStopIndicator = {}
                         )
 
                         Text(
@@ -209,6 +245,32 @@ fun DownloadDetailScreen(
                             style = FetchbirdType.MonoMetricSm,
                             color = FetchbirdTokens.OnSurfaceVariant
                         )
+
+                        if ((item.status == DownloadStatus.FAILED || item.status == DownloadStatus.RETRY_WAIT) &&
+                            !item.errorMessage.isNullOrBlank()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(FetchBirdShapes.Chip)
+                                    .background(FetchbirdTokens.ErrorContainer.copy(alpha = 0.45f))
+                                    .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = FetchbirdTokens.Error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = item.errorMessage,
+                                    style = FetchbirdType.Supporting,
+                                    color = FetchbirdTokens.OnErrorContainer
+                                )
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -468,7 +530,8 @@ fun DownloadDetailScreen(
                                                 .height(4.dp)
                                                 .clip(RoundedCornerShape(2.dp)),
                                             color = if (seg.status == "VERIFIED") FetchbirdTokens.StatusSuccess else FetchbirdTokens.Primary,
-                                            trackColor = FetchbirdTokens.SurfaceContainerHigh
+                                            trackColor = FetchbirdTokens.SurfaceContainerHigh,
+                                            drawStopIndicator = {}
                                         )
                                     }
                                 }

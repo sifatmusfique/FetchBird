@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "uniffi-fetchbird"
 version.workspace = true
 edition.workspace = true
@@ -16,6 +16,7 @@ path = "src/bin/uniffi-bindgen.rs"
 fetchbird-core.workspace = true
 fetchbird-net.workspace = true
 fetchbird-storage.workspace = true
+tokio.workspace = true
 uniffi = { workspace = true, features = ["build", "cli"] }
 thiserror.workspace = true
 

@@ -352,7 +352,8 @@ fun ScheduledRulesScreen(
                                 progress = { rules.minBatteryPercent / 100f },
                                 modifier = Modifier.weight(1f).height(8.dp).clip(CircleShape),
                                 color = FetchbirdTokens.Primary,
-                                trackColor = FetchbirdTokens.SurfaceContainerHigh
+                                trackColor = FetchbirdTokens.SurfaceContainerHigh,
+                                drawStopIndicator = {}
                             )
                             Surface(
                                 color = FetchbirdTokens.SurfaceContainer,

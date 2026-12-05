@@ -643,14 +643,45 @@ private fun ShareOverlaySheetHost(
                                                         .clickable(role = Role.RadioButton) { selectFormat(opt) }
                                                         .padding(horizontal = FetchBirdSpacing.Md, vertical = 8.dp)
                                                 ) {
+                                                    val highFps = opt.maxFps?.takeIf { !opt.isAudioOnly && it >= 60 }
                                                     Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                                        Text(
-                                                            text = opt.label,
-                                                            style = FetchbirdType.ItemTitle,
-                                                            color = if (isSelected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurface,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Text(
+                                                                text = opt.label,
+                                                                style = FetchbirdType.ItemTitle,
+                                                                color = if (isSelected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f, fill = false)
+                                                            )
+                                                            if (highFps != null) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .clip(RoundedCornerShape(4.dp))
+                                                                        .background(
+                                                                            if (isSelected) {
+                                                                                FetchbirdTokens.Primary.copy(alpha = 0.22f)
+                                                                            } else {
+                                                                                FetchbirdTokens.Primary.copy(alpha = 0.14f)
+                                                                            }
+                                                                        )
+                                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = "${highFps}fps",
+                                                                        style = FetchbirdType.Supporting.copy(
+                                                                            fontWeight = FontWeight.Bold
+                                                                        ),
+                                                                        color = FetchbirdTokens.Primary,
+                                                                        maxLines = 1
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                         Text(
                                                             text = opt.approxSizeBytes?.let { FormatUtils.formatBytes(it) } ?: opt.ext.uppercase(),
                                                             style = FetchbirdType.Supporting,

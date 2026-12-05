@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CleaningServices
@@ -61,10 +62,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.fetchbird.android.R
 import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
@@ -131,16 +134,16 @@ fun QueueManagementScreen(
         downloads.count { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.CANCELED }
     }
     val speedLimitLabel = if (settingsState.speedLimitBytesPerSec <= 0L) {
-        "Unlimited"
+        stringResource(R.string.settings_speed_unlimited)
     } else {
         FormatUtils.formatSpeed(settingsState.speedLimitBytesPerSec)
     }
 
     if (showClearDialog) {
         ConfirmationDialog(
-            title = "Clear completed entries?",
-            message = "Remove $clearableCount completed or canceled entries from FetchBird? Saved files on your device storage are kept.",
-            confirmLabel = "Clear completed",
+            title = stringResource(R.string.dialog_clear_completed_title),
+            message = stringResource(R.string.dialog_clear_completed_msg, clearableCount),
+            confirmLabel = stringResource(R.string.action_clear_completed),
             isDestructive = true,
             onConfirm = {
                 onClearCompleted()
@@ -191,9 +194,9 @@ fun QueueManagementScreen(
                             Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                             Text(
                                 text = when {
-                                    activeCount > 0 -> "Downloading ($activeCount of ${settingsState.maxConcurrentTasks} slots)"
-                                    queueItems.isNotEmpty() -> "Queue ready (${queueItems.size} waiting)"
-                                    else -> "Queue idle"
+                                    activeCount > 0 -> stringResource(R.string.queue_status_downloading, activeCount, settingsState.maxConcurrentTasks)
+                                    queueItems.isNotEmpty() -> stringResource(R.string.queue_status_ready, queueItems.size)
+                                    else -> stringResource(R.string.queue_status_idle)
                                 },
                                 style = FetchbirdType.ItemTitle,
                                 color = FetchbirdTokens.OnSurface,
@@ -214,19 +217,19 @@ fun QueueManagementScreen(
                         horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                     ) {
                         MetricCard(
-                            label = "Active",
+                            label = stringResource(R.string.queue_metric_active),
                             value = "$activeCount",
                             valueColor = if (activeCount > 0) FetchbirdTokens.Primary else FetchbirdTokens.OnSurface,
                             modifier = Modifier.weight(1f)
                         )
                         MetricCard(
-                            label = "Waiting",
+                            label = stringResource(R.string.queue_metric_waiting),
                             value = "$waitingOrPausedCount",
                             modifier = Modifier.weight(1f)
                         )
                         MetricCard(
-                            label = "Limit",
-                            value = "${settingsState.maxConcurrentTasks} max",
+                            label = stringResource(R.string.queue_metric_limit),
+                            value = stringResource(R.string.queue_metric_limit_value, settingsState.maxConcurrentTasks),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -242,14 +245,14 @@ fun QueueManagementScreen(
                     horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
                 ) {
                     PrimaryButton(
-                        text = "Start queue",
+                        text = stringResource(R.string.queue_action_start),
                         onClick = onStartQueue,
                         enabled = waitingOrPausedCount > 0,
                         icon = Icons.Outlined.PlayArrow,
                         modifier = Modifier.weight(1f)
                     )
                     SecondaryButton(
-                        text = "Pause all",
+                        text = stringResource(R.string.queue_action_pause_all),
                         onClick = onPauseAll,
                         enabled = activeCount > 0,
                         icon = Icons.Outlined.Pause,
@@ -280,7 +283,11 @@ fun QueueManagementScreen(
                     )
                     Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
                     Text(
-                        text = if (clearableCount > 0) "Clear completed ($clearableCount)" else "Clear completed",
+                        text = if (clearableCount > 0) {
+                            stringResource(R.string.queue_action_clear_completed_count, clearableCount)
+                        } else {
+                            stringResource(R.string.queue_action_clear_completed)
+                        },
                         style = FetchbirdType.ButtonLabel
                     )
                 }
@@ -290,16 +297,16 @@ fun QueueManagementScreen(
         // Prioritized Queue Section
         item(key = "queue_order_header", contentType = "header") {
             SectionHeader(
-                title = "Queue order (${queueItems.size})",
-                supportingText = if (queueItems.size > 1) "Highest priority first" else null
+                title = stringResource(R.string.queue_order_title, queueItems.size),
+                supportingText = if (queueItems.size > 1) stringResource(R.string.queue_order_supporting) else null
             )
         }
 
         if (queueItems.isEmpty()) {
             item(key = "queue_empty", contentType = "empty") {
                 EmptyState(
-                    title = "Queue is empty",
-                    description = "Active, paused, and waiting downloads appear here so you can prioritize or pause them.",
+                    title = stringResource(R.string.queue_empty_title),
+                    description = stringResource(R.string.queue_empty_desc),
                     icon = Icons.AutoMirrored.Outlined.PlaylistPlay
                 )
             }
@@ -310,6 +317,7 @@ fun QueueManagementScreen(
                     item = item,
                     onClick = { onOpenDetail(item.id) },
                     onPromote = { onPromotePriority(item.id, item.priority - 1) },
+                    onDemote = { onPromotePriority(item.id, item.priority + 1) },
                     onPause = { onPauseItem(item.id) },
                     onResume = { onResumeItem(item.id) },
                     onRemove = { onRemoveItem(item.id) }
@@ -346,13 +354,16 @@ fun QueueManagementScreen(
                             Spacer(modifier = Modifier.width(FetchBirdSpacing.Md))
                             Column {
                                 Text(
-                                    text = "Queue settings",
+                                    text = stringResource(R.string.queue_settings_title),
                                     style = FetchbirdType.ItemTitle,
                                     color = FetchbirdTokens.OnSurface
                                 )
                                 Text(
-                                    text = "${settingsState.maxConcurrentTasks} simultaneous · " +
-                                        if (settingsState.autoScheduleEnabled) "Auto-start enabled" else "Manual start",
+                                    text = if (settingsState.autoScheduleEnabled) {
+                                        stringResource(R.string.queue_settings_auto_summary, settingsState.maxConcurrentTasks)
+                                    } else {
+                                        stringResource(R.string.queue_settings_manual_summary, settingsState.maxConcurrentTasks)
+                                    },
                                     style = FetchbirdType.Supporting,
                                     color = FetchbirdTokens.OnSurfaceVariant,
                                     maxLines = 1,
@@ -362,7 +373,9 @@ fun QueueManagementScreen(
                         }
                         Icon(
                             imageVector = if (settingsExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = if (settingsExpanded) "Collapse queue settings" else "Expand queue settings",
+                            contentDescription = stringResource(
+                                if (settingsExpanded) R.string.cd_collapse_queue_settings else R.string.cd_expand_queue_settings
+                            ),
                             tint = FetchbirdTokens.OnSurfaceVariant
                         )
                     }
@@ -392,12 +405,12 @@ fun QueueManagementScreen(
                                         .padding(end = FetchBirdSpacing.Sm)
                                 ) {
                                     Text(
-                                        text = "Max simultaneous downloads",
+                                        text = stringResource(R.string.queue_max_simultaneous_title),
                                         style = FetchbirdType.ItemTitle,
                                         color = FetchbirdTokens.OnSurface
                                     )
                                     Text(
-                                        text = "Number of downloads running at the same time",
+                                        text = stringResource(R.string.queue_max_simultaneous_subtitle),
                                         style = FetchbirdType.Supporting,
                                         color = FetchbirdTokens.OnSurfaceVariant
                                     )
@@ -429,7 +442,7 @@ fun QueueManagementScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Remove,
-                                            contentDescription = "Decrease simultaneous downloads",
+                                            contentDescription = stringResource(R.string.cd_decrease_simultaneous),
                                             tint = if (settingsState.maxConcurrentTasks > 1) FetchbirdTokens.OnSurface else FetchbirdTokens.Outline
                                         )
                                     }
@@ -474,7 +487,7 @@ fun QueueManagementScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Add,
-                                            contentDescription = "Increase simultaneous downloads",
+                                            contentDescription = stringResource(R.string.cd_increase_simultaneous),
                                             tint = if (settingsState.maxConcurrentTasks < 4) FetchbirdTokens.OnSurface else FetchbirdTokens.Outline
                                         )
                                     }
@@ -485,8 +498,8 @@ fun QueueManagementScreen(
                         SettingsDivider()
 
                         SettingsToggleRow(
-                            title = "Auto-start queued downloads",
-                            subtitle = "Automatically start waiting items when a download slot frees up",
+                            title = stringResource(R.string.queue_auto_start_title),
+                            subtitle = stringResource(R.string.queue_auto_start_subtitle),
                             icon = Icons.Outlined.Schedule,
                             checked = settingsState.autoScheduleEnabled,
                             onCheckedChange = onToggleAutoSchedule
@@ -495,8 +508,8 @@ fun QueueManagementScreen(
                         SettingsDivider()
 
                         SettingsToggleRow(
-                            title = "Pause on mobile data",
-                            subtitle = "Wait for Wi-Fi before starting queued downloads",
+                            title = stringResource(R.string.queue_pause_mobile_title),
+                            subtitle = stringResource(R.string.queue_pause_mobile_subtitle),
                             icon = Icons.Outlined.Wifi,
                             checked = settingsState.pauseQueueOnCellular,
                             onCheckedChange = onTogglePauseCellular
@@ -505,8 +518,8 @@ fun QueueManagementScreen(
                         SettingsDivider()
 
                         SettingsToggleRow(
-                            title = "Pause when battery is low",
-                            subtitle = "Hold queued downloads when battery drops below 15%",
+                            title = stringResource(R.string.queue_pause_battery_title),
+                            subtitle = stringResource(R.string.queue_pause_battery_subtitle),
                             icon = Icons.Outlined.BatteryChargingFull,
                             checked = settingsState.pauseIfBatteryLow,
                             onCheckedChange = onTogglePauseBatteryLow
@@ -515,8 +528,8 @@ fun QueueManagementScreen(
                         SettingsDivider()
 
                         SettingsRow(
-                            title = "Scheduled downloads",
-                            subtitle = "Configure off-peak hours and charging conditions",
+                            title = stringResource(R.string.queue_scheduled_title),
+                            subtitle = stringResource(R.string.queue_scheduled_subtitle),
                             icon = Icons.Outlined.NightsStay,
                             onClick = onOpenScheduleRules
                         )
@@ -533,22 +546,23 @@ private fun QueueTransferCard(
     item: DownloadItem,
     onClick: () -> Unit,
     onPromote: () -> Unit,
+    onDemote: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRemove: () -> Unit
 ) {
     val isRunning = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.PROBING
     val (prioLabel, prioFg, prioBg) = when (item.priority) {
-        0 -> Triple("High priority", FetchbirdTokens.OnErrorContainer, FetchbirdTokens.ErrorContainer)
-        1 -> Triple("Normal", FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer)
-        else -> Triple("Low", FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainer)
+        0 -> Triple(stringResource(R.string.priority_high), FetchbirdTokens.OnErrorContainer, FetchbirdTokens.ErrorContainer)
+        1 -> Triple(stringResource(R.string.priority_normal), FetchbirdTokens.Primary, FetchbirdTokens.PrimaryContainer)
+        else -> Triple(stringResource(R.string.priority_low), FetchbirdTokens.OnSurfaceVariant, FetchbirdTokens.SurfaceContainer)
     }
     val statusLabel = when (item.status) {
-        DownloadStatus.RUNNING -> "Downloading"
-        DownloadStatus.PROBING -> "Preparing"
-        DownloadStatus.QUEUED -> "Queued"
-        DownloadStatus.PAUSED -> "Paused"
-        DownloadStatus.RETRY_WAIT -> "Waiting to retry"
+        DownloadStatus.RUNNING -> stringResource(R.string.status_downloading)
+        DownloadStatus.PROBING -> stringResource(R.string.status_preparing)
+        DownloadStatus.QUEUED -> stringResource(R.string.status_queued)
+        DownloadStatus.PAUSED -> stringResource(R.string.status_paused)
+        DownloadStatus.RETRY_WAIT -> stringResource(R.string.status_waiting_retry)
         else -> item.status.name.lowercase().replaceFirstChar { it.uppercase() }
     }
 
@@ -602,7 +616,8 @@ private fun QueueTransferCard(
                     .height(6.dp)
                     .clip(RoundedCornerShape(3.dp)),
                 color = if (isRunning) FetchbirdTokens.Primary else FetchbirdTokens.Outline,
-                trackColor = FetchbirdTokens.SurfaceContainer
+                trackColor = FetchbirdTokens.SurfaceContainer,
+                drawStopIndicator = {}
             )
 
             Row(
@@ -612,9 +627,15 @@ private fun QueueTransferCard(
             ) {
                 Text(
                     text = if (isRunning) {
-                        "${FormatUtils.formatSpeed(item.speedBytesPerSec)} · ${FormatUtils.formatEta(item.etaSeconds)} left"
+                        "${FormatUtils.formatSpeed(item.speedBytesPerSec)} · " +
+                            stringResource(R.string.meta_eta_left, FormatUtils.formatEta(item.etaSeconds))
                     } else {
-                        "Queue #${index + 1} · ${FormatUtils.formatBytes(item.downloadedBytes)} / ${FormatUtils.formatBytes(item.totalBytes)}"
+                        stringResource(
+                            R.string.queue_position_label,
+                            index + 1,
+                            FormatUtils.formatBytes(item.downloadedBytes),
+                            FormatUtils.formatBytes(item.totalBytes)
+                        )
                     },
                     style = FetchbirdType.Supporting,
                     color = if (isRunning) FetchbirdTokens.Primary else FetchbirdTokens.OnSurfaceVariant,
@@ -633,8 +654,20 @@ private fun QueueTransferCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ArrowUpward,
-                                contentDescription = "Move up in priority",
+                                contentDescription = stringResource(R.string.cd_move_up_priority),
                                 tint = FetchbirdTokens.Primary
+                            )
+                        }
+                    }
+                    if (item.priority < 2) {
+                        IconButton(
+                            onClick = onDemote,
+                            modifier = Modifier.size(FetchBirdDimensions.MinTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDownward,
+                                contentDescription = stringResource(R.string.cd_move_down_priority),
+                                tint = FetchbirdTokens.OnSurfaceVariant
                             )
                         }
                     }
@@ -644,7 +677,7 @@ private fun QueueTransferCard(
                     ) {
                         Icon(
                             imageVector = if (isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            contentDescription = if (isRunning) "Pause download" else "Start download",
+                            contentDescription = stringResource(if (isRunning) R.string.cd_pause_download else R.string.cd_start_download),
                             tint = FetchbirdTokens.OnSurface
                         )
                     }
@@ -654,7 +687,7 @@ private fun QueueTransferCard(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
-                            contentDescription = "Cancel queued download",
+                            contentDescription = stringResource(R.string.cd_cancel_queued_download),
                             tint = FetchbirdTokens.Error
                         )
                     }

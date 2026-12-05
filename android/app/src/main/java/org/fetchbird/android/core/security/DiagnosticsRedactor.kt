@@ -11,7 +11,8 @@ object DiagnosticsRedactor {
     private val urlCredsRegex = Regex("""(?i)(https?|socks5h?|ftp)://([^:@/\s]+):([^@/\s]+)@""")
     private val signedQueryRegex = Regex("""(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Goog-Signature|Signature|token|key|secret|auth|password)=)([^&\s]+)""")
     private val ipv4Regex = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
-    private val pathRegex = Regex("""(?:/storage/emulated/\d+|/data/user/\d+/[^\s"']+|[A-Za-z]:\\[^\s"']+)""")
+    private val pathRegex = Regex("""(?:/storage/emulated/\d+(?:/[^\s"']+)?|/data/user/\d+/[^\s"']+|content://com\.android\.externalstorage\.documents/[^\s"']+|[A-Za-z]:\\[^\s"']+)""")
+    private val ipv6Regex = Regex("""\[[0-9A-Fa-f:]{2,39}\]|(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:)*::(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{0,4})(?![0-9A-Fa-f:])""")
 
     fun redact(
         input: String,
@@ -31,6 +32,15 @@ object DiagnosticsRedactor {
         if (maskHostIpAndSignatures) {
             result = signedQueryRegex.replace(result, "$1[REDACTED_SIG]")
             result = ipv4Regex.replace(result, "[REDACTED_IP]")
+            result = ipv6Regex.replace(result) { m ->
+                val v = m.value
+                // Avoid redacting HH:MM:SS timestamps (all digits, 2 colons, no brackets or ::)
+                if (!v.startsWith("[") && !v.contains("::") && v.count { it == ':' } == 2 && v.replace(":", "").all { it.isDigit() }) {
+                    v
+                } else {
+                    "[REDACTED_IP]"
+                }
+            }
         }
         if (anonymizePaths) {
             result = pathRegex.replace(result) { match ->

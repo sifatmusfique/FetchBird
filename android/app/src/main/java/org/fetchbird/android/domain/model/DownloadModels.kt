@@ -112,6 +112,7 @@ data class SocialMediaFormatOption(
     val approxSizeBytes: Long? = null,
     val isAudioOnly: Boolean = false,
     val maxHeight: Int? = null,
+    val maxFps: Int? = null,
     val audioFormatArg: String? = null,
     val audioQualityArg: String? = null
 )

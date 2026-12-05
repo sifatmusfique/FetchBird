@@ -21,6 +21,8 @@ import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.model.SocialMediaFormatOption
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.network.ProxyConfig
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -31,6 +33,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -43,7 +46,18 @@ internal data class SocialRawFormat(
     val hasAudio: Boolean,
     val fileSizeBytes: Long?,
     val tbrKbps: Int = 0,
-    val abrKbps: Int = 0
+    val abrKbps: Int = 0,
+    val fps: Int = 0
+)
+
+internal data class ExtractedSocialInfo(
+    val title: String?,
+    val uploader: String?,
+    val durationSeconds: Long?,
+    val webpageUrl: String?,
+    val extractor: String?,
+    val thumbnail: String?,
+    val formats: List<SocialRawFormat>
 )
 
 data class SocialTaskOptions(
@@ -591,6 +605,16 @@ object SocialUrlClassifier {
             return if (topVideo.hasAudio) vSize else vSize + (bestAudioSize ?: 0L)
         }
 
+        fun maxFpsForTier(maxH: Int?): Int? {
+            val candidates = rawFormats.filter { it.hasVideo && (maxH == null || it.height in 1..maxH) }
+            val targetHeight = candidates.maxOfOrNull { it.height } ?: return null
+            val maxFps = candidates
+                .filter { it.height == targetHeight }
+                .maxOfOrNull { it.fps }
+                ?: 0
+            return maxFps.takeIf { it > 0 }
+        }
+
         return defaultFormats.mapNotNull { base ->
             if (!base.isAudioOnly && base.maxHeight != null) {
                 val threshold = when (base.maxHeight) {
@@ -614,8 +638,157 @@ object SocialUrlClassifier {
                 }
                 else -> bestAudioSize
             }
-            base.copy(approxSizeBytes = estSize)
+            val resolvedFps = when {
+                base.isAudioOnly -> null
+                base.id == "best_hd" -> maxFpsForTier(null)
+                else -> maxFpsForTier(base.maxHeight)
+            }
+            base.copy(approxSizeBytes = estSize, maxFps = resolvedFps)
         }
+    }
+
+    internal fun extractYouTubeVideoId(rawUrl: String): String? {
+        if (!isYouTubeUrl(rawUrl)) return null
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return null
+        val path = uri.rawPath.orEmpty()
+        val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
+
+        fun String?.validVideoId(): String? = this?.trim()?.takeIf { idPattern.matches(it) }
+
+        if (host == "youtu.be") {
+            return path.trimStart('/').substringBefore('/').substringBefore('?').validVideoId()
+        }
+
+        val segments = path.split('/').filter { it.isNotBlank() }
+        if (segments.size >= 2 && segments[0] in setOf("shorts", "live", "embed", "v", "e")) {
+            segments[1].validVideoId()?.let { return it }
+        }
+
+        if (segments.firstOrNull() == "playlist") {
+            return null
+        }
+
+        val queryPairs = uri.rawQuery.orEmpty().split('&')
+        for (pair in queryPairs) {
+            if (pair.isBlank()) continue
+            val key = pair.substringBefore('=')
+            if (key == "v") {
+                val value = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull()
+                value.validVideoId()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    internal fun parseYtDlpInfoJson(rawJson: String): ExtractedSocialInfo {
+        val json = JSONObject(rawJson)
+        val fmtArray = json.optJSONArray("formats")
+        val parsedFormats = if (fmtArray != null) {
+            List(fmtArray.length()) { idx ->
+                val obj = fmtArray.optJSONObject(idx) ?: return@List null
+                val exactSize = obj.optLong("filesize", -1L).takeIf { it > 0L }
+                    ?: obj.optLong("filesize_approx", -1L).takeIf { it > 0L }
+                val vCodec = obj.optString("vcodec", "")
+                val aCodec = obj.optString("acodec", "")
+                SocialRawFormat(
+                    height = obj.optInt("height", 0),
+                    ext = obj.optString("ext", "mp4").ifBlank { "mp4" },
+                    hasVideo = vCodec.isNotBlank() && vCodec != "none",
+                    hasAudio = aCodec.isNotBlank() && aCodec != "none",
+                    fileSizeBytes = exactSize,
+                    tbrKbps = obj.optDouble("tbr", 0.0).toInt().coerceAtLeast(0),
+                    abrKbps = obj.optDouble("abr", 0.0).toInt().coerceAtLeast(0),
+                    fps = obj.optDouble("fps", 0.0).toInt().coerceAtLeast(0)
+                )
+            }.filterNotNull()
+        } else {
+            emptyList()
+        }
+        return ExtractedSocialInfo(
+            title = json.optString("title", "").takeIf { it.isNotBlank() },
+            uploader = json.optString("uploader", "").takeIf { it.isNotBlank() },
+            durationSeconds = json.optDouble("duration", 0.0).toLong().takeIf { it > 0L },
+            webpageUrl = json.optString("webpage_url", "").takeIf { it.isNotBlank() },
+            extractor = json.optString("extractor", "").takeIf { it.isNotBlank() },
+            thumbnail = json.optString("thumbnail", "").takeIf { it.isNotBlank() },
+            formats = parsedFormats
+        )
+    }
+
+    internal fun parseInnerTubePlayerJson(rawJson: String): ExtractedSocialInfo? {
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val playability = json.optJSONObject("playabilityStatus")?.optString("status", "")
+        if (!playability.equals("OK", ignoreCase = true)) return null
+
+        val details = json.optJSONObject("videoDetails") ?: return null
+        if (details.optBoolean("isLive", false)) return null
+        val streaming = json.optJSONObject("streamingData") ?: return null
+
+        val formats = mutableListOf<SocialRawFormat>()
+        fun collectStreams(arr: JSONArray?, muxedDefault: Boolean) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val mime = obj.optString("mimeType", "").lowercase(Locale.ROOT)
+                val isVideoMime = mime.startsWith("video/")
+                val isAudioMime = mime.startsWith("audio/")
+                if (!muxedDefault && !isVideoMime && !isAudioMime) continue
+                val hasVideo = muxedDefault || isVideoMime
+                val hasAudio = muxedDefault || isAudioMime
+                val ext = when {
+                    mime.contains("webm") -> "webm"
+                    !hasVideo && hasAudio && mime.contains("mp4") -> "m4a"
+                    mime.contains("mp4") -> "mp4"
+                    else -> mime.substringAfter('/', "").substringBefore(';').trim().ifBlank { if (hasVideo) "mp4" else "m4a" }
+                }
+                val contentLength = obj.optString("contentLength", "").toLongOrNull()?.takeIf { it > 0L }
+                    ?: obj.optLong("contentLength", -1L).takeIf { it > 0L }
+                val bitrateBps = obj.optLong("averageBitrate", 0L).takeIf { it > 0L }
+                    ?: obj.optLong("bitrate", 0L).takeIf { it > 0L }
+                    ?: 0L
+                val kbps = (bitrateBps / 1000L).toInt().coerceAtLeast(0)
+                formats += SocialRawFormat(
+                    height = if (hasVideo) obj.optInt("height", 0).coerceAtLeast(0) else 0,
+                    ext = ext,
+                    hasVideo = hasVideo,
+                    hasAudio = hasAudio,
+                    fileSizeBytes = contentLength,
+                    tbrKbps = if (hasVideo) kbps else 0,
+                    abrKbps = if (!hasVideo && hasAudio) kbps else 0,
+                    fps = if (hasVideo) obj.optInt("fps", 0).coerceAtLeast(0) else 0
+                )
+            }
+        }
+
+        collectStreams(streaming.optJSONArray("formats"), muxedDefault = true)
+        collectStreams(streaming.optJSONArray("adaptiveFormats"), muxedDefault = false)
+        if (formats.none { it.hasVideo && it.height > 0 }) return null
+
+        val thumbs = details.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        var bestThumb: String? = null
+        if (thumbs != null && thumbs.length() > 0) {
+            for (idx in thumbs.length() - 1 downTo 0) {
+                val u = thumbs.optJSONObject(idx)?.optString("url", "")?.trim()
+                if (!u.isNullOrBlank()) {
+                    bestThumb = u
+                    break
+                }
+            }
+        }
+        val videoId = details.optString("videoId", "").trim().takeIf { it.isNotEmpty() }
+        val duration = details.optString("lengthSeconds", "").toLongOrNull()?.takeIf { it > 0L }
+            ?: details.optLong("lengthSeconds", 0L).takeIf { it > 0L }
+
+        return ExtractedSocialInfo(
+            title = details.optString("title", "").takeIf { it.isNotBlank() },
+            uploader = details.optString("author", "").takeIf { it.isNotBlank() },
+            durationSeconds = duration,
+            webpageUrl = videoId?.let { "https://www.youtube.com/watch?v=$it" },
+            extractor = "youtube",
+            thumbnail = bestThumb,
+            formats = formats
+        )
     }
 }
 
@@ -632,12 +805,21 @@ class SocialMediaExtractor(private val context: Context) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
+    private data class CachedProbeEntry(
+        val metadata: ProbeMetadata,
+        val cachedAtMs: Long
+    )
+
     private val initMutex = Mutex()
     private val updateMutex = Mutex()
     private val activeExecutions = AtomicInteger(0)
     private val autoUpdateAttempted = AtomicBoolean(false)
     private val infoCacheDir = File(context.cacheDir, "yt_info").apply { mkdirs() }
+    private val probeMemoryCache = ConcurrentHashMap<String, CachedProbeEntry>()
     private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+
+    @Volatile
+    private var ytDlpInitialized = false
 
     @Volatile
     private var initialized = false
@@ -645,12 +827,23 @@ class SocialMediaExtractor(private val context: Context) {
     @Volatile
     private var aria2cReady = false
 
+    suspend fun ensureYtDlpInitialized() {
+        if (ytDlpInitialized) return
+        initMutex.withLock {
+            if (ytDlpInitialized) return
+            withContext(Dispatchers.IO) {
+                YoutubeDL.getInstance().init(context.applicationContext)
+                ytDlpInitialized = true
+            }
+        }
+    }
+
     suspend fun ensureInitialized() {
+        ensureYtDlpInitialized()
         if (initialized) return
         initMutex.withLock {
             if (initialized) return
             withContext(Dispatchers.IO) {
-                YoutubeDL.getInstance().init(context.applicationContext)
                 FFmpeg.getInstance().init(context.applicationContext)
                 aria2cReady = runCatching {
                     Aria2c.getInstance().init(context.applicationContext)
@@ -673,7 +866,11 @@ class SocialMediaExtractor(private val context: Context) {
     }
 
     fun invalidateCache(url: String) {
-        runCatching { infoCacheFile(url.trim()).delete() }
+        val raw = url.trim()
+        val normalized = SocialUrlClassifier.normalizeSocialUrl(raw)
+        probeMemoryCache.keys.removeIf { it.startsWith("$normalized|") || it.startsWith("$raw|") }
+        runCatching { infoCacheFile(normalized).delete() }
+        runCatching { infoCacheFile(raw).delete() }
     }
 
     private fun infoCacheFile(trimmedUrl: String): File {
@@ -698,7 +895,9 @@ class SocialMediaExtractor(private val context: Context) {
         includeRemoteComponents: Boolean = false,
         allowPlaylist: Boolean = false,
         proxyUrl: String? = null,
-        cookiesFile: File? = null
+        cookiesFile: File? = null,
+        socketTimeoutSeconds: Int = 20,
+        extractorRetries: Int = 3
     ) {
         request.apply {
             if (!allowPlaylist) {
@@ -707,8 +906,8 @@ class SocialMediaExtractor(private val context: Context) {
             addOption("--no-warnings")
             addOption("--no-check-certificates")
             addOption("--no-check-formats")
-            addOption("--socket-timeout", "25")
-            addOption("--extractor-retries", "3")
+            addOption("--socket-timeout", socketTimeoutSeconds.toString())
+            addOption("--extractor-retries", extractorRetries.toString())
             if (!proxyUrl.isNullOrBlank()) {
                 addOption("--proxy", proxyUrl.trim())
             }
@@ -721,57 +920,123 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
-    private data class ExtractedInfo(
-        val title: String?,
-        val uploader: String?,
-        val durationSeconds: Long?,
-        val webpageUrl: String?,
-        val extractor: String?,
-        val thumbnail: String?,
-        val formats: List<SocialRawFormat>
-    )
-
-    private fun fetchVideoInfoAndCache(trimmed: String, request: YoutubeDLRequest): ExtractedInfo {
+    private fun fetchVideoInfoAndCache(trimmed: String, request: YoutubeDLRequest): ExtractedSocialInfo {
         request.addOption("--dump-json")
         val response = YoutubeDL.getInstance().execute(request)
         val rawJson = response.out?.trim().orEmpty()
         if (!rawJson.startsWith("{")) {
             throw IllegalStateException("Failed to fetch video information")
         }
-        val json = JSONObject(rawJson)
+        val parsed = SocialUrlClassifier.parseYtDlpInfoJson(rawJson)
         runCatching {
             infoCacheDir.mkdirs()
             infoCacheFile(trimmed).writeText(rawJson)
         }
-        val fmtArray = json.optJSONArray("formats")
-        val parsedFormats = if (fmtArray != null) {
-            List(fmtArray.length()) { idx ->
-                val obj = fmtArray.optJSONObject(idx) ?: return@List null
-                val exactSize = obj.optLong("filesize", -1L).takeIf { it > 0L }
-                    ?: obj.optLong("filesize_approx", -1L).takeIf { it > 0L }
-                val vCodec = obj.optString("vcodec", "")
-                val aCodec = obj.optString("acodec", "")
-                SocialRawFormat(
-                    height = obj.optInt("height", 0),
-                    ext = obj.optString("ext", "mp4").ifBlank { "mp4" },
-                    hasVideo = vCodec.isNotBlank() && vCodec != "none",
-                    hasAudio = aCodec.isNotBlank() && aCodec != "none",
-                    fileSizeBytes = exactSize,
-                    tbrKbps = obj.optDouble("tbr", 0.0).toInt().coerceAtLeast(0),
-                    abrKbps = obj.optDouble("abr", 0.0).toInt().coerceAtLeast(0)
-                )
-            }.filterNotNull()
-        } else {
-            emptyList()
+        return parsed
+    }
+
+    private fun fetchInnerTubePlayerJson(
+        videoId: String,
+        clientObj: JSONObject,
+        userAgent: String,
+        proxyConfig: ProxyConfig?
+    ): ExtractedSocialInfo? {
+        val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 5000
+            readTimeout = 6000
+            instanceFollowRedirects = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("User-Agent", userAgent)
+            proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
         }
-        return ExtractedInfo(
-            title = json.optString("title", "").takeIf { it.isNotBlank() },
-            uploader = json.optString("uploader", "").takeIf { it.isNotBlank() },
-            durationSeconds = json.optDouble("duration", 0.0).toLong().takeIf { it > 0L },
-            webpageUrl = json.optString("webpage_url", "").takeIf { it.isNotBlank() },
-            extractor = json.optString("extractor", "").takeIf { it.isNotBlank() },
-            thumbnail = json.optString("thumbnail", "").takeIf { it.isNotBlank() },
-            formats = parsedFormats
+        return try {
+            val payload = JSONObject().apply {
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+                put("context", JSONObject().apply {
+                    put("client", clientObj)
+                })
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            SocialUrlClassifier.parseInnerTubePlayerJson(body)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun tryFastYouTubeExtract(trimmed: String, proxyConfig: ProxyConfig?): ExtractedSocialInfo? {
+        val videoId = SocialUrlClassifier.extractYouTubeVideoId(trimmed) ?: return null
+        val androidClient = JSONObject().apply {
+            put("hl", "en")
+            put("gl", "US")
+            put("clientName", "ANDROID")
+            put("clientVersion", "20.10.38")
+            put("androidSdkVersion", 30)
+        }
+        fetchInnerTubePlayerJson(
+            videoId = videoId,
+            clientObj = androidClient,
+            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+            proxyConfig = proxyConfig
+        )?.let { return it }
+
+        val iosClient = JSONObject().apply {
+            put("hl", "en")
+            put("gl", "US")
+            put("clientName", "IOS")
+            put("clientVersion", "20.10.4")
+            put("deviceMake", "Apple")
+            put("deviceModel", "iPhone16,2")
+            put("osName", "iPhone")
+            put("osVersion", "18.3.2.22D82")
+        }
+        return fetchInnerTubePlayerJson(
+            videoId = videoId,
+            clientObj = iosClient,
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            proxyConfig = proxyConfig
+        )
+    }
+
+    private fun buildProbeMetadata(trimmed: String, info: ExtractedSocialInfo, startNs: Long): ProbeMetadata {
+        val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val options = SocialUrlClassifier.buildFormatOptions(info.formats, info.durationSeconds)
+        val platform = SocialUrlClassifier.detectPlatformLabel(trimmed, info.extractor)
+        val cleanTitle = FormatUtils.sanitizeFilename(info.title ?: "${platform}_video")
+        val suggestedFilename = if (cleanTitle.endsWith(".mp4", true) || cleanTitle.endsWith(".m4a", true) || cleanTitle.endsWith(".mp3", true)) {
+            cleanTitle
+        } else {
+            "$cleanTitle.mp4"
+        }
+        return ProbeMetadata(
+            url = trimmed,
+            finalUrl = info.webpageUrl ?: trimmed,
+            statusCode = 200,
+            rttMs = rttMs,
+            contentLength = options.firstOrNull()?.approxSizeBytes,
+            supportsRange = false,
+            etag = null,
+            lastModified = null,
+            contentType = "social/${platform.lowercase()}",
+            suggestedFilename = suggestedFilename,
+            isTls = trimmed.startsWith("https://", ignoreCase = true),
+            isSocialMedia = true,
+            socialPlatform = platform,
+            uploader = info.uploader,
+            durationSeconds = info.durationSeconds,
+            thumbnailUrl = info.thumbnail,
+            selectedFormatId = options.first().id,
+            formatOptions = options
         )
     }
 
@@ -813,11 +1078,38 @@ class SocialMediaExtractor(private val context: Context) {
     suspend fun extractMetadata(
         url: String,
         proxyUrl: String? = null,
-        cookiesFile: File? = null
+        cookiesFile: File? = null,
+        proxyConfig: ProxyConfig? = null
     ): ProbeMetadata = withContext(Dispatchers.IO) {
-        ensureInitialized()
         val startNs = System.nanoTime()
         val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
+        val cacheKey = "$trimmed|${proxyUrl.orEmpty()}"
+
+        probeMemoryCache[cacheKey]?.let { entry ->
+            if ((System.currentTimeMillis() - entry.cachedAtMs) in 0L..INFO_CACHE_TTL_MS) {
+                return@withContext entry.metadata.copy(rttMs = 1L)
+            }
+            probeMemoryCache.remove(cacheKey)
+        }
+
+        getFreshInfoCacheFile(trimmed)?.let { cachedFile ->
+            runCatching {
+                val info = SocialUrlClassifier.parseYtDlpInfoJson(cachedFile.readText())
+                val metadata = buildProbeMetadata(trimmed, info, startNs)
+                probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+                return@withContext metadata
+            }
+        }
+
+        if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+            tryFastYouTubeExtract(trimmed, proxyConfig)?.let { fastInfo ->
+                val metadata = buildProbeMetadata(trimmed, fastInfo, startNs)
+                probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+                return@withContext metadata
+            }
+        }
+
+        ensureYtDlpInitialized()
 
         fun isAbortErr(t: Throwable): Boolean =
             t is YoutubeDL.CanceledException ||
@@ -825,7 +1117,15 @@ class SocialMediaExtractor(private val context: Context) {
                 t is CancellationException
 
         fun buildStage2Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
-            applyCommonOptions(this, trimmed, includeRemoteComponents = true, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
+            applyCommonOptions(
+                this,
+                trimmed,
+                includeRemoteComponents = true,
+                proxyUrl = proxyUrl,
+                cookiesFile = cookiesFile,
+                socketTimeoutSeconds = 12,
+                extractorRetries = 1
+            )
             addOption("--force-ipv4")
             if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
                 addOption("--extractor-args", "youtube:player_client=android_vr,tv,web_safari")
@@ -835,7 +1135,15 @@ class SocialMediaExtractor(private val context: Context) {
         }
 
         fun buildStage3Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
-            applyCommonOptions(this, trimmed, includeRemoteComponents = false, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
+            applyCommonOptions(
+                this,
+                trimmed,
+                includeRemoteComponents = false,
+                proxyUrl = proxyUrl,
+                cookiesFile = cookiesFile,
+                socketTimeoutSeconds = 15,
+                extractorRetries = 2
+            )
             addOption("--force-ipv4")
             if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
                 addOption("--extractor-args", "youtube:player_client=tv,mweb,android_sdkless,web")
@@ -844,11 +1152,23 @@ class SocialMediaExtractor(private val context: Context) {
             }
         }
 
-        val info: ExtractedInfo = try {
+        val info: ExtractedSocialInfo = try {
             activeWithTracking {
                 try {
                     val request = YoutubeDLRequest(trimmed).apply {
-                        applyCommonOptions(this, trimmed, includeRemoteComponents = false, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
+                        applyCommonOptions(
+                            this,
+                            trimmed,
+                            includeRemoteComponents = false,
+                            proxyUrl = proxyUrl,
+                            cookiesFile = cookiesFile,
+                            socketTimeoutSeconds = 10,
+                            extractorRetries = 1
+                        )
+                        addOption("--force-ipv4")
+                        if (SocialUrlClassifier.isYouTubeUrl(trimmed) && (cookiesFile == null || !cookiesFile.isFile || cookiesFile.length() <= 32L)) {
+                            addOption("--extractor-args", "youtube:player_client=android,ios,web_safari")
+                        }
                     }
                     fetchVideoInfoAndCache(trimmed, request)
                 } catch (primaryErr: Throwable) {
@@ -867,37 +1187,9 @@ class SocialMediaExtractor(private val context: Context) {
                 fetchVideoInfoAndCache(trimmed, buildStage3Request())
             }
         }
-        val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-
-        val options = SocialUrlClassifier.buildFormatOptions(info.formats, info.durationSeconds)
-        val platform = SocialUrlClassifier.detectPlatformLabel(trimmed, info.extractor)
-        val cleanTitle = FormatUtils.sanitizeFilename(info.title ?: "${platform}_video")
-        val suggestedFilename = if (cleanTitle.endsWith(".mp4", true) || cleanTitle.endsWith(".m4a", true) || cleanTitle.endsWith(".mp3", true)) {
-            cleanTitle
-        } else {
-            "$cleanTitle.mp4"
-        }
-
-        ProbeMetadata(
-            url = trimmed,
-            finalUrl = info.webpageUrl ?: trimmed,
-            statusCode = 200,
-            rttMs = rttMs,
-            contentLength = options.firstOrNull()?.approxSizeBytes,
-            supportsRange = false,
-            etag = null,
-            lastModified = null,
-            contentType = "social/${platform.lowercase()}",
-            suggestedFilename = suggestedFilename,
-            isTls = trimmed.startsWith("https://", ignoreCase = true),
-            isSocialMedia = true,
-            socialPlatform = platform,
-            uploader = info.uploader,
-            durationSeconds = info.durationSeconds,
-            thumbnailUrl = info.thumbnail,
-            selectedFormatId = options.first().id,
-            formatOptions = options
-        )
+        val metadata = buildProbeMetadata(trimmed, info, startNs)
+        probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+        metadata
     }
 
     suspend fun downloadMedia(

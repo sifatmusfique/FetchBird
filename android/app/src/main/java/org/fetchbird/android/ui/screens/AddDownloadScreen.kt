@@ -790,6 +790,7 @@ fun AddDownloadScreen(
                                 ) {
                                     displayedOptions.forEach { opt ->
                                         val selected = probed!!.selectedFormatId == opt.id
+                                        val fpsTag = opt.maxFps?.takeIf { !opt.isAudioOnly && it >= 60 }?.let { " · ${it}fps" }.orEmpty()
                                         val sizeHint = opt.approxSizeBytes?.let { " · ${FormatUtils.formatBytes(it)}" } ?: ""
                                         Surface(
                                             color = if (selected) FetchbirdTokens.PrimaryContainer else FetchbirdTokens.SurfaceContainer,
@@ -819,7 +820,7 @@ fun AddDownloadScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                 }
                                                 Text(
-                                                    text = "${opt.label}$sizeHint",
+                                                    text = "${opt.label}$fpsTag$sizeHint",
                                                     style = FetchbirdType.Supporting,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                     color = if (selected) FetchbirdTokens.OnPrimaryContainer else FetchbirdTokens.OnSurface,
@@ -923,7 +924,8 @@ fun AddDownloadScreen(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
                             color = FetchbirdTokens.Primary,
-                            trackColor = FetchbirdTokens.SurfaceContainer
+                            trackColor = FetchbirdTokens.SurfaceContainer,
+                            drawStopIndicator = {}
                         )
                         Text(
                             text = "${FormatUtils.formatBytes(freeBytes)} available",

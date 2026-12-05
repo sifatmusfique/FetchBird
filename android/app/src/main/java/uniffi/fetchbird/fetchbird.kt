@@ -715,6 +715,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -733,6 +737,10 @@ internal interface UniffiLib : Library {
     fun uniffi_uniffi_fetchbird_fn_func_check_storage_capacity(`path`: RustBuffer.ByValue,`requiredBytes`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_uniffi_fetchbird_fn_func_get_engine_version(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_uniffi_fetchbird_fn_func_probe_url_with_proxy(`url`: RustBuffer.ByValue,`proxy`: RustBuffer.ByValue,`timeoutMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_uniffi_fetchbird_fn_func_validate_proxy_config(`proxy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun ffi_uniffi_fetchbird_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -850,6 +858,10 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_uniffi_fetchbird_checksum_func_get_engine_version(
     ): Short
+    fun uniffi_uniffi_fetchbird_checksum_func_probe_url_with_proxy(
+    ): Short
+    fun uniffi_uniffi_fetchbird_checksum_func_validate_proxy_config(
+    ): Short
     fun ffi_uniffi_fetchbird_uniffi_contract_version(
     ): Int
     
@@ -871,6 +883,12 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_uniffi_fetchbird_checksum_func_get_engine_version() != 47481.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_uniffi_fetchbird_checksum_func_probe_url_with_proxy() != 4094.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_uniffi_fetchbird_checksum_func_validate_proxy_config() != 43237.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -919,6 +937,29 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  * @suppress
  * */
 object NoPointer
+
+/**
+ * @suppress
+ */
+public object FfiConverterUShort: FfiConverter<UShort, Short> {
+    override fun lift(value: Short): UShort {
+        return value.toUShort()
+    }
+
+    override fun read(buf: ByteBuffer): UShort {
+        return lift(buf.getShort())
+    }
+
+    override fun lower(value: UShort): Short {
+        return value.toShort()
+    }
+
+    override fun allocationSize(value: UShort) = 2UL
+
+    override fun write(value: UShort, buf: ByteBuffer) {
+        buf.putShort(value.toShort())
+    }
+}
 
 /**
  * @suppress
@@ -1021,6 +1062,278 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         buf.putInt(byteBuf.limit())
         buf.put(byteBuf)
     }
+}
+
+
+
+data class RustProbeSummary (
+    var `finalUrl`: kotlin.String, 
+    var `statusCode`: kotlin.UShort, 
+    var `contentLength`: kotlin.ULong?, 
+    var `supportsRanges`: kotlin.Boolean, 
+    var `suggestedFilename`: kotlin.String?, 
+    var `contentType`: kotlin.String?, 
+    var `etag`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRustProbeSummary: FfiConverterRustBuffer<RustProbeSummary> {
+    override fun read(buf: ByteBuffer): RustProbeSummary {
+        return RustProbeSummary(
+            FfiConverterString.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RustProbeSummary) = (
+            FfiConverterString.allocationSize(value.`finalUrl`) +
+            FfiConverterUShort.allocationSize(value.`statusCode`) +
+            FfiConverterOptionalULong.allocationSize(value.`contentLength`) +
+            FfiConverterBoolean.allocationSize(value.`supportsRanges`) +
+            FfiConverterOptionalString.allocationSize(value.`suggestedFilename`) +
+            FfiConverterOptionalString.allocationSize(value.`contentType`) +
+            FfiConverterOptionalString.allocationSize(value.`etag`)
+    )
+
+    override fun write(value: RustProbeSummary, buf: ByteBuffer) {
+            FfiConverterString.write(value.`finalUrl`, buf)
+            FfiConverterUShort.write(value.`statusCode`, buf)
+            FfiConverterOptionalULong.write(value.`contentLength`, buf)
+            FfiConverterBoolean.write(value.`supportsRanges`, buf)
+            FfiConverterOptionalString.write(value.`suggestedFilename`, buf)
+            FfiConverterOptionalString.write(value.`contentType`, buf)
+            FfiConverterOptionalString.write(value.`etag`, buf)
+    }
+}
+
+
+
+data class RustProxyOptions (
+    var `scheme`: RustProxyScheme, 
+    var `host`: kotlin.String, 
+    var `port`: kotlin.UShort, 
+    var `username`: kotlin.String?, 
+    var `password`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRustProxyOptions: FfiConverterRustBuffer<RustProxyOptions> {
+    override fun read(buf: ByteBuffer): RustProxyOptions {
+        return RustProxyOptions(
+            FfiConverterTypeRustProxyScheme.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RustProxyOptions) = (
+            FfiConverterTypeRustProxyScheme.allocationSize(value.`scheme`) +
+            FfiConverterString.allocationSize(value.`host`) +
+            FfiConverterUShort.allocationSize(value.`port`) +
+            FfiConverterOptionalString.allocationSize(value.`username`) +
+            FfiConverterOptionalString.allocationSize(value.`password`)
+    )
+
+    override fun write(value: RustProxyOptions, buf: ByteBuffer) {
+            FfiConverterTypeRustProxyScheme.write(value.`scheme`, buf)
+            FfiConverterString.write(value.`host`, buf)
+            FfiConverterUShort.write(value.`port`, buf)
+            FfiConverterOptionalString.write(value.`username`, buf)
+            FfiConverterOptionalString.write(value.`password`, buf)
+    }
+}
+
+
+
+
+
+sealed class RustNetException(message: String): kotlin.Exception(message) {
+        
+        class InvalidProxy(message: String) : RustNetException(message)
+        
+        class ProbeFailed(message: String) : RustNetException(message)
+        
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<RustNetException> {
+        override fun lift(error_buf: RustBuffer.ByValue): RustNetException = FfiConverterTypeRustNetError.lift(error_buf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRustNetError : FfiConverterRustBuffer<RustNetException> {
+    override fun read(buf: ByteBuffer): RustNetException {
+        
+            return when(buf.getInt()) {
+            1 -> RustNetException.InvalidProxy(FfiConverterString.read(buf))
+            2 -> RustNetException.ProbeFailed(FfiConverterString.read(buf))
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+        
+    }
+
+    override fun allocationSize(value: RustNetException): ULong {
+        return 4UL
+    }
+
+    override fun write(value: RustNetException, buf: ByteBuffer) {
+        when(value) {
+            is RustNetException.InvalidProxy -> {
+                buf.putInt(1)
+                Unit
+            }
+            is RustNetException.ProbeFailed -> {
+                buf.putInt(2)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+enum class RustProxyScheme {
+    
+    HTTP,
+    HTTPS,
+    SOCKS5;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRustProxyScheme: FfiConverterRustBuffer<RustProxyScheme> {
+    override fun read(buf: ByteBuffer) = try {
+        RustProxyScheme.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: RustProxyScheme) = 4UL
+
+    override fun write(value: RustProxyScheme, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.String?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRustProxyOptions: FfiConverterRustBuffer<RustProxyOptions?> {
+    override fun read(buf: ByteBuffer): RustProxyOptions? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRustProxyOptions.read(buf)
+    }
+
+    override fun allocationSize(value: RustProxyOptions?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRustProxyOptions.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RustProxyOptions?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRustProxyOptions.write(value, buf)
+        }
+    }
 } fun `checkStorageCapacity`(`path`: kotlin.String, `requiredBytes`: kotlin.ULong): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
@@ -1035,6 +1348,26 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_uniffi_fetchbird_fn_func_get_engine_version(
         _status)
+}
+    )
+    }
+    
+
+    @Throws(RustNetException::class) fun `probeUrlWithProxy`(`url`: kotlin.String, `proxy`: RustProxyOptions?, `timeoutMs`: kotlin.ULong): RustProbeSummary {
+            return FfiConverterTypeRustProbeSummary.lift(
+    uniffiRustCallWithError(RustNetException) { _status ->
+    UniffiLib.INSTANCE.uniffi_uniffi_fetchbird_fn_func_probe_url_with_proxy(
+        FfiConverterString.lower(`url`),FfiConverterOptionalTypeRustProxyOptions.lower(`proxy`),FfiConverterULong.lower(`timeoutMs`),_status)
+}
+    )
+    }
+    
+
+    @Throws(RustNetException::class) fun `validateProxyConfig`(`proxy`: RustProxyOptions): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(RustNetException) { _status ->
+    UniffiLib.INSTANCE.uniffi_uniffi_fetchbird_fn_func_validate_proxy_config(
+        FfiConverterTypeRustProxyOptions.lower(`proxy`),_status)
 }
     )
     }

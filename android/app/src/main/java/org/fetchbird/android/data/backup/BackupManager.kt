@@ -145,7 +145,7 @@ object BackupManager {
 
         val sObj = root.optJSONObject("settings")
         val parsedSettings = if (sObj != null) {
-            val mode = ThemeMode.fromStored(sObj.optString("themeMode", null), null)
+            val mode = ThemeMode.fromStored(sObj.optString("themeMode", "").ifBlank { null }, null)
             val pObj = sObj.optJSONObject("proxy")
             val proxy = if (pObj != null) {
                 ProxyConfig(

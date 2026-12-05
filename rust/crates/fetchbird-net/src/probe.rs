@@ -50,7 +50,7 @@ impl HttpProbe {
         // Enforce identity encoding to avoid transparent compression skewing byte offsets
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 
-        let client = Client::builder()
+        let mut client_builder = Client::builder()
             .use_rustls_tls()
             .no_gzip()
             .no_brotli()
@@ -63,7 +63,16 @@ impl HttpProbe {
             .timeout(options.request_timeout)
             .redirect(redirect_policy)
             .user_agent(&options.user_agent)
-            .default_headers(headers)
+            .default_headers(headers);
+
+        if let Some(ref proxy_cfg) = options.proxy {
+            let proxy = proxy_cfg
+                .to_reqwest_proxy()
+                .map_err(ProbeError::Network)?;
+            client_builder = client_builder.proxy(proxy);
+        }
+
+        let client = client_builder
             .build()
             .map_err(|e| ProbeError::Network(format!("Failed to build HTTP client: {e}")))?;
 

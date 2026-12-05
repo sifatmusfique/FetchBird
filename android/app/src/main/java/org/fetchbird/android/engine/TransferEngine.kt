@@ -33,7 +33,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.fetchbird.android.core.security.AuthVault
 import org.fetchbird.android.core.security.CookieExportManager
 import org.fetchbird.android.core.security.DiagnosticsRedactor
@@ -484,8 +486,15 @@ class TransferEngine(
                 return existing.await()
             }
             val created = scope.async(Dispatchers.IO) {
-                executeProbeUncached(trimmed, emptyMap()).also { res ->
-                    res.onSuccess { meta ->
+                val res = try {
+                    withTimeout(22_000L) {
+                        executeProbeUncached(trimmed, emptyMap())
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    Result.failure(IllegalStateException("Timed out checking link", timeout))
+                }
+                res.also { result ->
+                    result.onSuccess { meta ->
                         probeCache[trimmed] = CachedProbe(meta, System.currentTimeMillis())
                     }
                 }

@@ -16,6 +16,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.fetchbird.android.domain.model.PlaylistEntry
 import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
@@ -32,6 +34,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -647,38 +650,47 @@ object SocialUrlClassifier {
         }
     }
 
-    internal fun extractYouTubeVideoId(rawUrl: String): String? {
-        if (!isYouTubeUrl(rawUrl)) return null
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return null
-        val path = uri.rawPath.orEmpty()
-        val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
+    internal fun buildAria2cDownloaderArgs(workerCount: Int): String {
+        val conns = workerCount.coerceIn(1, 16)
+        return "aria2c:-x $conns -s $conns -k 1M"
+    }
 
+    internal fun extractYouTubeVideoId(rawUrl: String): String? {
+        val candidate = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()
+        val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
         fun String?.validVideoId(): String? = this?.trim()?.takeIf { idPattern.matches(it) }
 
-        if (host == "youtu.be") {
-            return path.trimStart('/').substringBefore('/').substringBefore('?').validVideoId()
-        }
+        val uri = runCatching { URI(candidate) }.getOrNull()
+        val isYtHost = isYouTubeUrl(candidate) || Regex("""^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:[/:?]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(candidate)
+        if (!isYtHost) return null
 
-        val segments = path.split('/').filter { it.isNotBlank() }
-        if (segments.size >= 2 && segments[0] in setOf("shorts", "live", "embed", "v", "e")) {
-            segments[1].validVideoId()?.let { return it }
-        }
-
-        if (segments.firstOrNull() == "playlist") {
-            return null
-        }
-
-        val queryPairs = uri.rawQuery.orEmpty().split('&')
-        for (pair in queryPairs) {
-            if (pair.isBlank()) continue
-            val key = pair.substringBefore('=')
-            if (key == "v") {
-                val value = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull()
-                value.validVideoId()?.let { return it }
+        if (uri != null) {
+            val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.")
+            val path = uri.rawPath.orEmpty()
+            if (host == "youtu.be") {
+                path.trimStart('/').substringBefore('/').substringBefore('?').validVideoId()?.let { return it }
+            }
+            val segments = path.split('/').filter { it.isNotBlank() }
+            if (segments.size >= 2 && segments[0] in setOf("shorts", "live", "embed", "v", "e")) {
+                segments[1].validVideoId()?.let { return it }
+            }
+            if (segments.firstOrNull() == "playlist") {
+                return null
+            }
+            val queryPairs = uri.rawQuery.orEmpty().split('&')
+            for (pair in queryPairs) {
+                if (pair.isBlank()) continue
+                val key = pair.substringBefore('=')
+                if (key == "v") {
+                    val value = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull()
+                    value.validVideoId()?.let { return it }
+                }
             }
         }
-        return null
+
+        val regexMatch = Regex("""(?:[?&]v=|youtu\.be/|/(?:shorts|live|embed|v|e)/)([A-Za-z0-9_-]{11})""")
+            .find(candidate)
+        return regexMatch?.groupValues?.getOrNull(1).validVideoId()
     }
 
     internal fun parseYtDlpInfoJson(rawJson: String): ExtractedSocialInfo {
@@ -810,7 +822,8 @@ class SocialMediaExtractor(private val context: Context) {
         val cachedAtMs: Long
     )
 
-    private val initMutex = Mutex()
+    private val ytDlpInitMutex = Mutex()
+    private val toolsInitMutex = Mutex()
     private val updateMutex = Mutex()
     private val activeExecutions = AtomicInteger(0)
     private val autoUpdateAttempted = AtomicBoolean(false)
@@ -829,7 +842,7 @@ class SocialMediaExtractor(private val context: Context) {
 
     suspend fun ensureYtDlpInitialized() {
         if (ytDlpInitialized) return
-        initMutex.withLock {
+        ytDlpInitMutex.withLock {
             if (ytDlpInitialized) return
             withContext(Dispatchers.IO) {
                 YoutubeDL.getInstance().init(context.applicationContext)
@@ -841,7 +854,7 @@ class SocialMediaExtractor(private val context: Context) {
     suspend fun ensureInitialized() {
         ensureYtDlpInitialized()
         if (initialized) return
-        initMutex.withLock {
+        toolsInitMutex.withLock {
             if (initialized) return
             withContext(Dispatchers.IO) {
                 FFmpeg.getInstance().init(context.applicationContext)
@@ -860,8 +873,11 @@ class SocialMediaExtractor(private val context: Context) {
         val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
         if (System.currentTimeMillis() - lastCheck < UPDATE_CHECK_INTERVAL_MS) return
         runCatching {
-            updateExtractors()
-            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply()
+            withTimeoutOrNull(25_000L) {
+                updateViaDirectGitHubRelease(context.applicationContext)
+            }?.let {
+                prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply()
+            }
         }
     }
 
@@ -920,9 +936,17 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
-    private fun fetchVideoInfoAndCache(trimmed: String, request: YoutubeDLRequest): ExtractedSocialInfo {
+    private fun fetchVideoInfoAndCache(
+        trimmed: String,
+        request: YoutubeDLRequest,
+        processId: String? = null
+    ): ExtractedSocialInfo {
         request.addOption("--dump-json")
-        val response = YoutubeDL.getInstance().execute(request)
+        val response = if (processId != null) {
+            YoutubeDL.getInstance().execute(request, processId)
+        } else {
+            YoutubeDL.getInstance().execute(request)
+        }
         val rawJson = response.out?.trim().orEmpty()
         if (!rawJson.startsWith("{")) {
             throw IllegalStateException("Failed to fetch video information")
@@ -939,18 +963,23 @@ class SocialMediaExtractor(private val context: Context) {
         videoId: String,
         clientObj: JSONObject,
         userAgent: String,
-        proxyConfig: ProxyConfig?
+        clientNameHeader: String,
+        clientVersionHeader: String,
+        proxyConfig: ProxyConfig?,
+        endpointUrl: String = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
     ): ExtractedSocialInfo? {
-        val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        val conn = (URL(endpointUrl)
             .openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 5000
-            readTimeout = 6000
+            connectTimeout = 4000
+            readTimeout = 5000
             instanceFollowRedirects = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("X-YouTube-Client-Name", clientNameHeader)
+            setRequestProperty("X-YouTube-Client-Version", clientVersionHeader)
             setRequestProperty("User-Agent", userAgent)
             proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
         }
@@ -983,11 +1012,15 @@ class SocialMediaExtractor(private val context: Context) {
             put("clientVersion", "20.10.38")
             put("androidSdkVersion", 30)
         }
+        val androidUa = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
         fetchInnerTubePlayerJson(
             videoId = videoId,
             clientObj = androidClient,
-            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
-            proxyConfig = proxyConfig
+            userAgent = androidUa,
+            clientNameHeader = "3",
+            clientVersionHeader = "20.10.38",
+            proxyConfig = proxyConfig,
+            endpointUrl = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
         )?.let { return it }
 
         val iosClient = JSONObject().apply {
@@ -1000,11 +1033,24 @@ class SocialMediaExtractor(private val context: Context) {
             put("osName", "iPhone")
             put("osVersion", "18.3.2.22D82")
         }
-        return fetchInnerTubePlayerJson(
+        fetchInnerTubePlayerJson(
             videoId = videoId,
             clientObj = iosClient,
             userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            proxyConfig = proxyConfig
+            clientNameHeader = "5",
+            clientVersionHeader = "20.10.4",
+            proxyConfig = proxyConfig,
+            endpointUrl = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+        )?.let { return it }
+
+        return fetchInnerTubePlayerJson(
+            videoId = videoId,
+            clientObj = androidClient,
+            userAgent = androidUa,
+            clientNameHeader = "3",
+            clientVersionHeader = "20.10.38",
+            proxyConfig = proxyConfig,
+            endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         )
     }
 
@@ -1120,72 +1166,50 @@ class SocialMediaExtractor(private val context: Context) {
             applyCommonOptions(
                 this,
                 trimmed,
-                includeRemoteComponents = true,
+                includeRemoteComponents = false,
                 proxyUrl = proxyUrl,
                 cookiesFile = cookiesFile,
-                socketTimeoutSeconds = 12,
+                socketTimeoutSeconds = 8,
                 extractorRetries = 1
             )
             addOption("--force-ipv4")
             if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
-                addOption("--extractor-args", "youtube:player_client=android_vr,tv,web_safari")
-            } else {
-                addOption("--user-agent", MOBILE_CHROME_UA)
-            }
-        }
-
-        fun buildStage3Request(): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
-            applyCommonOptions(
-                this,
-                trimmed,
-                includeRemoteComponents = false,
-                proxyUrl = proxyUrl,
-                cookiesFile = cookiesFile,
-                socketTimeoutSeconds = 15,
-                extractorRetries = 2
-            )
-            addOption("--force-ipv4")
-            if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
-                addOption("--extractor-args", "youtube:player_client=tv,mweb,android_sdkless,web")
+                addOption("--extractor-args", "youtube:player_client=tv,mweb,web")
             } else {
                 addOption("--user-agent", DESKTOP_CHROME_UA)
             }
         }
 
+        val probeProcessId = "probe_${UUID.randomUUID()}"
         val info: ExtractedSocialInfo = try {
-            activeWithTracking {
-                try {
-                    val request = YoutubeDLRequest(trimmed).apply {
-                        applyCommonOptions(
-                            this,
-                            trimmed,
-                            includeRemoteComponents = false,
-                            proxyUrl = proxyUrl,
-                            cookiesFile = cookiesFile,
-                            socketTimeoutSeconds = 10,
-                            extractorRetries = 1
-                        )
-                        addOption("--force-ipv4")
-                        if (SocialUrlClassifier.isYouTubeUrl(trimmed) && (cookiesFile == null || !cookiesFile.isFile || cookiesFile.length() <= 32L)) {
-                            addOption("--extractor-args", "youtube:player_client=android,ios,web_safari")
+            withTimeout(15_000L) {
+                activeWithTracking {
+                    try {
+                        val request = YoutubeDLRequest(trimmed).apply {
+                            applyCommonOptions(
+                                this,
+                                trimmed,
+                                includeRemoteComponents = false,
+                                proxyUrl = proxyUrl,
+                                cookiesFile = cookiesFile,
+                                socketTimeoutSeconds = 8,
+                                extractorRetries = 1
+                            )
+                            addOption("--force-ipv4")
+                            if (SocialUrlClassifier.isYouTubeUrl(trimmed) && (cookiesFile == null || !cookiesFile.isFile || cookiesFile.length() <= 32L)) {
+                                addOption("--extractor-args", "youtube:player_client=android,ios,web_safari")
+                            }
                         }
+                        fetchVideoInfoAndCache(trimmed, request, probeProcessId)
+                    } catch (primaryErr: Throwable) {
+                        if (isAbortErr(primaryErr)) throw primaryErr
+                        fetchVideoInfoAndCache(trimmed, buildStage2Request(), probeProcessId)
                     }
-                    fetchVideoInfoAndCache(trimmed, request)
-                } catch (primaryErr: Throwable) {
-                    if (isAbortErr(primaryErr)) throw primaryErr
-                    fetchVideoInfoAndCache(trimmed, buildStage2Request())
                 }
             }
-        } catch (stage2Err: Throwable) {
-            if (isAbortErr(stage2Err) || !SocialUrlClassifier.isRetryableExtractorError(stage2Err.message)) {
-                throw stage2Err
-            }
-            if (activeExecutions.get() == 0) {
-                runCatching { updateExtractors() }
-            }
-            activeWithTracking {
-                fetchVideoInfoAndCache(trimmed, buildStage3Request())
-            }
+        } catch (t: Throwable) {
+            runCatching { YoutubeDL.getInstance().destroyProcessById(probeProcessId) }
+            throw t
         }
         val metadata = buildProbeMetadata(trimmed, info, startNs)
         probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
@@ -1244,15 +1268,17 @@ class SocialMediaExtractor(private val context: Context) {
                     applyCommonOptions(this, trimmed, includeRemoteComponents = includeRemoteComponents, proxyUrl = proxyUrl, cookiesFile = cookiesFile)
                 }
             }
+            val conns = workerCount.coerceIn(1, 16)
             request.apply {
                 addOption("--continue")
                 addOption("--newline")
                 addOption("--no-mtime")
                 addOption("--retries", "3")
-                addOption("--concurrent-fragments", "12")
+                addOption("--concurrent-fragments", conns.toString())
                 addOption("--http-chunk-size", "10M")
                 if (useAria2c) {
                     addOption("--downloader", "libaria2c.so")
+                    addOption("--downloader-args", SocialUrlClassifier.buildAria2cDownloaderArgs(conns))
                 }
                 if (sectionArg != null) {
                     addOption("--download-sections", sectionArg)
@@ -1476,33 +1502,19 @@ class SocialMediaExtractor(private val context: Context) {
 
     suspend fun updateExtractors(): String = withContext(Dispatchers.IO) {
         ensureInitialized()
-        updateMutex.withLock {
-            if (activeExecutions.get() > 0) {
-                return@withLock "Cannot update extractors while a media transfer is active"
-            }
-            val appCtx = context.applicationContext
-            val primaryResult = runCatching {
-                val status = YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.STABLE)
-                when (status) {
-                    YoutubeDL.UpdateStatus.DONE -> "Extractors updated to latest stable yt-dlp"
-                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Extractors are already up to date"
-                    else -> "Extractor check completed"
-                }
-            }
-            if (primaryResult.isSuccess) {
-                return@withLock primaryResult.getOrThrow()
-            }
-            updateViaDirectGitHubRelease(appCtx)
+        if (activeExecutions.get() > 0) {
+            return@withContext "Cannot update extractors while a media transfer is active"
         }
+        updateViaDirectGitHubRelease(context.applicationContext)
     }
 
-    private fun updateViaDirectGitHubRelease(appCtx: Context): String {
+    private suspend fun updateViaDirectGitHubRelease(appCtx: Context): String {
         val headConn = (URL("https://github.com/yt-dlp/yt-dlp/releases/latest").openConnection() as HttpURLConnection).apply {
             requestMethod = "HEAD"
             instanceFollowRedirects = false
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty("User-Agent", "FetchBird/0.1.1 (Android)")
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", "FetchBird/0.1.8 (Android)")
         }
         val tag = try {
             val code = headConn.responseCode
@@ -1531,9 +1543,9 @@ class SocialMediaExtractor(private val context: Context) {
         val dlConn = (URL(dlUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
-            connectTimeout = 20_000
-            readTimeout = 60_000
-            setRequestProperty("User-Agent", "FetchBird/0.1.1 (Android)")
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "FetchBird/0.1.8 (Android)")
         }
         try {
             val code = dlConn.responseCode
@@ -1559,14 +1571,20 @@ class SocialMediaExtractor(private val context: Context) {
             if (!hasZipMagic) {
                 throw IllegalStateException("Downloaded yt-dlp archive failed signature check")
             }
-            if (targetFile.exists() && !tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
-            } else if (!targetFile.exists() && !tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
+            updateMutex.withLock {
+                if (activeExecutions.get() > 0) {
+                    runCatching { tmpFile.delete() }
+                    return "Cannot update extractors while a media transfer is active"
+                }
+                if (targetFile.exists() && !tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                } else if (!targetFile.exists() && !tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                targetFile.setExecutable(true, false)
             }
-            targetFile.setExecutable(true, false)
             appCtx.getSharedPreferences(YoutubeDL.baseName, Context.MODE_PRIVATE)
                 .edit()
                 .putString("dlpVersion", tag)

@@ -74,6 +74,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,6 +93,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.fetchbird.android.FetchBirdApp
@@ -205,9 +208,10 @@ private fun ShareOverlaySheetHost(
 
     var visible by remember { mutableStateOf(false) }
     var isAudioMode by remember { mutableStateOf(false) }
-    var isProbing by remember { mutableStateOf(false) }
-    var probeError by remember { mutableStateOf<String?>(null) }
-    var probed by remember { mutableStateOf<ProbeMetadata?>(null) }
+    var isProbing by remember(sharedUrl) { mutableStateOf(false) }
+    var probeError by remember(sharedUrl) { mutableStateOf<String?>(null) }
+    var probed by remember(sharedUrl) { mutableStateOf<ProbeMetadata?>(null) }
+    var probeJob by remember { mutableStateOf<Job?>(null) }
 
     val initialIsSocial = remember(sharedUrl) { SocialUrlClassifier.isSocialMediaUrl(sharedUrl) }
     val defaultSocialOptions = remember {
@@ -230,9 +234,16 @@ private fun ShareOverlaySheetHost(
     var checksumInput by remember { mutableStateOf("") }
     var clipStart by remember { mutableStateOf("") }
     var clipEnd by remember { mutableStateOf("") }
-    var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.toFloat()) }
+    var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.coerceIn(1, 16).toFloat()) }
+    var workerSliderEdited by remember(sharedUrl) { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settingsState.defaultThreadsPerTask) {
+        if (!workerSliderEdited) {
+            workerSlider = settingsState.defaultThreadsPerTask.coerceIn(1, 16).toFloat()
+        }
+    }
 
     val safTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
@@ -246,21 +257,31 @@ private fun ShareOverlaySheetHost(
 
     fun triggerProbe(url: String) {
         if (url.isBlank()) return
-        scope.launch {
+        probeJob?.cancel()
+        lateinit var launched: Job
+        launched = scope.launch {
             isProbing = true
             probeError = null
-            app.transferEngine.probeUrl(url).onSuccess { meta ->
-                probed = meta
-                if (!customNameEdited && (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch")) {
-                    val activeExt = meta.formatOptions.firstOrNull { it.id == selectedFormatId }?.ext
-                    val base = meta.suggestedFilename.substringBeforeLast('.').ifBlank { "media" }
-                    filename = if (activeExt != null) "$base.$activeExt" else meta.suggestedFilename
+            try {
+                app.transferEngine.probeUrl(url).onSuccess { meta ->
+                    probed = meta
+                    if (!customNameEdited && (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch")) {
+                        val activeExt = meta.formatOptions.firstOrNull { it.id == selectedFormatId }?.ext
+                        val base = meta.suggestedFilename.substringBeforeLast('.').ifBlank { "media" }
+                        filename = if (activeExt != null) "$base.$activeExt" else meta.suggestedFilename
+                    }
+                }.onFailure { err ->
+                    if (err !is CancellationException) {
+                        probeError = err.message ?: "Could not inspect link"
+                    }
                 }
-            }.onFailure { err ->
-                probeError = err.message ?: "Could not inspect link"
+            } finally {
+                if (probeJob === launched) {
+                    isProbing = false
+                }
             }
-            isProbing = false
         }
+        probeJob = launched
     }
 
     LaunchedEffect(sharedUrl) {
@@ -268,7 +289,14 @@ private fun ShareOverlaySheetHost(
         triggerProbe(sharedUrl)
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            probeJob?.cancel()
+        }
+    }
+
     fun animateAndDismiss() {
+        probeJob?.cancel()
         scope.launch {
             visible = false
             delay(130)
@@ -333,7 +361,7 @@ private fun ShareOverlaySheetHost(
             app.transferEngine.enqueueDownload(
                 url = sharedUrl,
                 customName = finalName,
-                workerCount = if (isMediaSheet) 16 else workerSlider.toInt(),
+                workerCount = workerSlider.toInt().coerceIn(1, 16),
                 checksumExpected = checksumInput.takeIf { verifyChecksum && it.isNotBlank() },
                 wifiOnly = wifiOnly,
                 startImmediately = startImmediately,
@@ -455,6 +483,14 @@ private fun ShareOverlaySheetHost(
                                             text = FormatUtils.formatBytes(estSize),
                                             style = FetchbirdType.MonoMetricSm,
                                             color = FetchbirdTokens.OnSurfaceVariant
+                                        )
+                                    }
+                                    if (probeError != null) {
+                                        Text(
+                                            text = "Retry",
+                                            style = FetchbirdType.Supporting.copy(fontWeight = FontWeight.SemiBold),
+                                            color = FetchbirdTokens.Primary,
+                                            modifier = Modifier.clickable { triggerProbe(sharedUrl) }
                                         )
                                     }
                                 }
@@ -902,25 +938,27 @@ private fun ShareOverlaySheetHost(
                                                     }
                                                 }
                                             }
-                                        } else {
-                                            Column {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text("Parallel connections", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
-                                                    Text("${workerSlider.toInt()}", style = FetchbirdType.MonoMetricSm, color = FetchbirdTokens.Primary)
-                                                }
-                                                Slider(
-                                                    value = workerSlider,
-                                                    onValueChange = { workerSlider = it },
-                                                    valueRange = 1f..32f,
-                                                    colors = SliderDefaults.colors(
-                                                        thumbColor = FetchbirdTokens.Primary,
-                                                        activeTrackColor = FetchbirdTokens.Primary
-                                                    )
-                                                )
+                                        }
+                                        Column {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text("Parallel connections", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                                Text("${workerSlider.toInt()}", style = FetchbirdType.MonoMetricSm, color = FetchbirdTokens.Primary)
                                             }
+                                            Slider(
+                                                value = workerSlider,
+                                                onValueChange = {
+                                                    workerSliderEdited = true
+                                                    workerSlider = it
+                                                },
+                                                valueRange = 1f..16f,
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = FetchbirdTokens.Primary,
+                                                    activeTrackColor = FetchbirdTokens.Primary
+                                                )
+                                            )
                                         }
                                     }
                                 }

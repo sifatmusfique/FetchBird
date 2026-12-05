@@ -69,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,7 +86,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fetchbird.android.data.preferences.AppSettingsState
@@ -155,7 +158,8 @@ fun AddDownloadScreen(
             } ?: ""
         )
     }
-    var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.toFloat()) }
+    var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.coerceIn(1, 16).toFloat()) }
+    var workerSliderEdited by remember { mutableStateOf(false) }
     var verifyChecksum by remember { mutableStateOf(false) }
     var checksumInput by remember { mutableStateOf("") }
     var clipStart by remember { mutableStateOf("") }
@@ -163,9 +167,16 @@ fun AddDownloadScreen(
     var wifiOnly by remember { mutableStateOf(settingsState.wifiOnlyLargeFiles) }
     var optionsExpanded by remember { mutableStateOf(false) }
 
+    LaunchedEffect(settingsState.defaultThreadsPerTask) {
+        if (!workerSliderEdited) {
+            workerSlider = settingsState.defaultThreadsPerTask.coerceIn(1, 16).toFloat()
+        }
+    }
+
     var isProbing by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf<ProbeMetadata?>(null) }
     var probeError by remember { mutableStateOf<String?>(null) }
+    var probeJob by remember { mutableStateOf<Job?>(null) }
 
     var isProbingPlaylist by remember { mutableStateOf(false) }
     var playlistResult by remember { mutableStateOf<PlaylistProbeResult?>(null) }
@@ -213,18 +224,34 @@ fun AddDownloadScreen(
             return
         }
 
-        scope.launch {
+        probeJob?.cancel()
+        lateinit var launched: Job
+        launched = scope.launch {
             isProbing = true
             probeError = null
-            onProbeUrl(cleanUrl).onSuccess { meta ->
-                probed = meta
-                if (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch") {
-                    filename = meta.suggestedFilename
+            try {
+                onProbeUrl(cleanUrl).onSuccess { meta ->
+                    probed = meta
+                    if (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch") {
+                        filename = meta.suggestedFilename
+                    }
+                }.onFailure { err ->
+                    if (err !is CancellationException) {
+                        probeError = err.message ?: "Could not check link"
+                    }
                 }
-            }.onFailure { err ->
-                probeError = err.message ?: "Could not check link"
+            } finally {
+                if (probeJob === launched) {
+                    isProbing = false
+                }
             }
-            isProbing = false
+        }
+        probeJob = launched
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            probeJob?.cancel()
         }
     }
 
@@ -987,8 +1014,11 @@ fun AddDownloadScreen(
                                 }
                                 Slider(
                                     value = workerSlider,
-                                    onValueChange = { workerSlider = it },
-                                    valueRange = 1f..32f,
+                                    onValueChange = {
+                                        workerSliderEdited = true
+                                        workerSlider = it
+                                    },
+                                    valueRange = 1f..16f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = FetchbirdTokens.Primary,
                                         activeTrackColor = FetchbirdTokens.Primary,

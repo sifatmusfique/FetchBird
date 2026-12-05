@@ -215,7 +215,15 @@ class SocialMediaExtractorTest {
         assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://youtube.com/shorts/LXb3EKWsInQ"))
         assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://m.youtube.com/live/LXb3EKWsInQ"))
         assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://www.youtube-nocookie.com/embed/LXb3EKWsInQ"))
+        assertEquals("LXb3EKWsInQ", SocialUrlClassifier.extractYouTubeVideoId("https://www.youtube.com/watch?v=LXb3EKWsInQ&list=PL12345 | extra text"))
         assertEquals(null, SocialUrlClassifier.extractYouTubeVideoId("https://www.youtube.com/playlist?list=PL1234567890"))
         assertEquals(null, SocialUrlClassifier.extractYouTubeVideoId("https://vimeo.com/123456"))
+    }
+
+    @Test
+    fun `builds bounded aria2c connection arguments matching user worker count`() {
+        assertEquals("aria2c:-x 8 -s 8 -k 1M", SocialUrlClassifier.buildAria2cDownloaderArgs(8))
+        assertEquals("aria2c:-x 1 -s 1 -k 1M", SocialUrlClassifier.buildAria2cDownloaderArgs(0))
+        assertEquals("aria2c:-x 16 -s 16 -k 1M", SocialUrlClassifier.buildAria2cDownloaderArgs(32))
     }
 }

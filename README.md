@@ -26,12 +26,14 @@
 Grab the release-signed APK directly from GitHub Releases or track automatic updates with **Obtainium**:
 
 - **Latest Release:** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
-- **Direct APK (`v0.1.5`):** [`FetchBird-v0.1.5.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.5/FetchBird-v0.1.5.apk)
-- **Obtainium & In-App Updater:** Built-in GitHub Releases checker in Settings or add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
-- **Requirements:** Android 10+ (`API 29+`), `arm64-v8a` or `x86_64`
-- **Verify Integrity (SHA-256 for `FetchBird-v0.1.5.apk`):**
+- **Android Phones (`arm64-v8a`, `63.1 MiB`, Recommended):** [`FetchBird-v0.1.6-arm64-v8a.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.6/FetchBird-v0.1.6-arm64-v8a.apk)
+- **Emulators / Chromebooks (`x86_64`, `66.0 MiB`):** [`FetchBird-v0.1.6-x86_64.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v0.1.6/FetchBird-v0.1.6-x86_64.apk)
+- **Obtainium & In-App Updater:** Built-in ABI-aware GitHub Releases checker in Settings or add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
+- **Requirements:** Android 10+ (`API 29+`)
+- **Verify Integrity (SHA-256):**
   ```text
-  b84d721c7a8eef5798dfc2019b86efbe23f3b6b99eb666a7c8cd1433e5722444
+  FetchBird-v0.1.6-arm64-v8a.apk  265ae93ba36e87b76e9a376cf778c2f7df5f49b9cf1ac5d6e67aa8017058286c
+  FetchBird-v0.1.6-x86_64.apk     ca8a9e37236c6a65c0c1e6edc1e5b387955801f86baa258858e48b5d90779863
   ```
 
 ---

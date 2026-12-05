@@ -7,6 +7,7 @@ import org.fetchbird.android.data.preferences.AppSettingsState
 import org.fetchbird.android.domain.model.CustomHeaderEntry
 import org.fetchbird.android.domain.util.FormatUtils
 import org.fetchbird.android.engine.AppUpdateChecker
+import org.fetchbird.android.engine.ReleaseApkAsset
 import org.fetchbird.android.engine.SocialTaskOptions
 import org.fetchbird.android.engine.SocialUrlClassifier
 import org.fetchbird.android.engine.TorrentUrlClassifier
@@ -174,6 +175,32 @@ class NewFeaturesUnitTest {
         assertEquals(
             "2ad88e369047f065ab465a451cbb4b4d83c3293a43e19cf1e4c8fbceb68684f0",
             AppUpdateChecker.extractSha256FromText(body)
+        )
+
+        val multiAbiBody = """
+            - `FetchBird-v0.1.6-arm64-v8a.apk` (`66000000` bytes) · SHA-256: `1111111111111111111111111111111111111111111111111111111111111111`
+            - `FetchBird-v0.1.6-x86_64.apk` (`69000000` bytes) · SHA-256: `2222222222222222222222222222222222222222222222222222222222222222`
+        """.trimIndent()
+        assertEquals(
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            AppUpdateChecker.extractSha256FromText(multiAbiBody, "FetchBird-v0.1.6-arm64-v8a.apk")
+        )
+        assertEquals(
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            AppUpdateChecker.extractSha256FromText(multiAbiBody, "FetchBird-v0.1.6-x86_64.apk")
+        )
+
+        val assets = listOf(
+            ReleaseApkAsset("FetchBird-v0.1.6-x86_64.apk", "https://example.com/x86_64.apk", 69_000_000L),
+            ReleaseApkAsset("FetchBird-v0.1.6-arm64-v8a.apk", "https://example.com/arm64.apk", 66_000_000L)
+        )
+        assertEquals(
+            "FetchBird-v0.1.6-arm64-v8a.apk",
+            AppUpdateChecker.selectBestApkAsset(assets, listOf("arm64-v8a", "armeabi-v7a"))?.name
+        )
+        assertEquals(
+            "FetchBird-v0.1.6-x86_64.apk",
+            AppUpdateChecker.selectBestApkAsset(assets, listOf("x86_64"))?.name
         )
     }
 

@@ -2,6 +2,7 @@ package org.fetchbird.android.engine
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,7 @@ import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.zip.ZipFile
 
 @Immutable
 data class AppUpdateInfo(
@@ -27,10 +29,17 @@ data class AppUpdateInfo(
     val htmlUrl: String
 )
 
+data class ReleaseApkAsset(
+    val name: String,
+    val downloadUrl: String,
+    val sizeBytes: Long?
+)
+
 object AppUpdateChecker {
 
     private const val LATEST_API_URL = "https://api.github.com/repos/sifatmusfique/FetchBird/releases/latest"
     private const val LATEST_WEB_URL = "https://github.com/sifatmusfique/FetchBird/releases/latest"
+    private val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
     fun compareSemVer(current: String, latest: String): Int {
         val (curNums, curPre) = parseVersion(current)
@@ -58,8 +67,43 @@ object AppUpdateChecker {
         return nums to pre
     }
 
-    fun extractSha256FromText(text: String): String? {
+    fun selectBestApkAsset(
+        assets: List<ReleaseApkAsset>,
+        supportedAbis: List<String> = currentSupportedAbis()
+    ): ReleaseApkAsset? {
+        if (assets.isEmpty()) return null
+        for (abi in supportedAbis) {
+            val match = assets.firstOrNull { it.name.contains("-$abi", ignoreCase = true) || it.name.contains("_$abi", ignoreCase = true) }
+            if (match != null) return match
+        }
+        val universal = assets.firstOrNull { asset ->
+            val lower = asset.name.lowercase(Locale.ROOT)
+            lower.contains("universal") || knownAbis.none { lower.contains(it) }
+        }
+        return universal ?: assets.first()
+    }
+
+    private fun currentSupportedAbis(): List<String> =
+        runCatching { Build.SUPPORTED_ABIS?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+            .ifEmpty { listOf("arm64-v8a", "x86_64") }
+
+    fun extractSha256FromText(text: String, assetName: String? = null): String? {
         if (text.isBlank()) return null
+        if (!assetName.isNullOrBlank()) {
+            val cleanAsset = assetName.trim()
+            val matchingLine = text.lineSequence().firstOrNull { line ->
+                line.contains(cleanAsset, ignoreCase = true) &&
+                    Regex("""\b([a-fA-F0-9]{64})\b""").containsMatchIn(line)
+            }
+            if (matchingLine != null) {
+                return Regex("""\b([a-fA-F0-9]{64})\b""")
+                    .find(matchingLine)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.lowercase(Locale.ROOT)
+            }
+        }
         val labeled = Regex(
             """sha[-_ ]?256[^\n\r]{0,32}?([a-fA-F0-9]{64})""",
             RegexOption.IGNORE_CASE
@@ -90,26 +134,26 @@ object AppUpdateChecker {
                     val notes = json.optString("body", "").trim()
                     val htmlUrl = json.optString("html_url", LATEST_WEB_URL).ifBlank { LATEST_WEB_URL }
                     val assets = json.optJSONArray("assets")
-                    var apkUrl: String? = null
-                    var apkSize: Long? = null
+                    val apkAssets = ArrayList<ReleaseApkAsset>()
                     if (assets != null) {
                         for (i in 0 until assets.length()) {
                             val asset = assets.optJSONObject(i) ?: continue
                             val name = asset.optString("name", "")
                             if (name.endsWith(".apk", ignoreCase = true)) {
-                                apkUrl = asset.optString("browser_download_url", "").takeIf { it.isNotBlank() }
-                                apkSize = asset.optLong("size", 0L).takeIf { it > 0L }
-                                break
+                                val dlUrl = asset.optString("browser_download_url", "").takeIf { it.isNotBlank() } ?: continue
+                                val sz = asset.optLong("size", 0L).takeIf { it > 0L }
+                                apkAssets.add(ReleaseApkAsset(name = name, downloadUrl = dlUrl, sizeBytes = sz))
                             }
                         }
                     }
+                    val selectedAsset = selectBestApkAsset(apkAssets)
                     return@runCatching AppUpdateInfo(
                         currentVersion = currentVersion.removePrefix("v"),
                         latestVersion = latestVer,
                         isUpdateAvailable = compareSemVer(currentVersion, latestVer) < 0,
-                        apkDownloadUrl = apkUrl,
-                        apkSizeBytes = apkSize,
-                        expectedSha256 = extractSha256FromText(notes),
+                        apkDownloadUrl = selectedAsset?.downloadUrl,
+                        apkSizeBytes = selectedAsset?.sizeBytes,
+                        expectedSha256 = extractSha256FromText(notes, selectedAsset?.name),
                         releaseNotes = notes,
                         htmlUrl = htmlUrl
                     )
@@ -137,7 +181,8 @@ object AppUpdateChecker {
             }
             val tag = loc.substringAfterLast("/releases/tag/").substringBefore('?').substringBefore('#').trim()
             val latestVer = tag.removePrefix("v").removePrefix("V")
-            val apkUrl = "https://github.com/sifatmusfique/FetchBird/releases/download/$tag/FetchBird-$latestVer-release.apk"
+            val preferredAbi = currentSupportedAbis().firstOrNull { it in knownAbis } ?: "arm64-v8a"
+            val apkUrl = "https://github.com/sifatmusfique/FetchBird/releases/download/$tag/FetchBird-$tag-$preferredAbi.apk"
             return AppUpdateInfo(
                 currentVersion = currentVersion.removePrefix("v"),
                 latestVersion = latestVer,
@@ -203,6 +248,20 @@ object AppUpdateChecker {
                 }
             } finally {
                 conn.disconnect()
+            }
+
+            val expectedSize = info.apkSizeBytes
+            if (expectedSize != null && expectedSize > 0L && outFile.length() != expectedSize) {
+                runCatching { outFile.delete() }
+                throw IllegalStateException("Downloaded APK is incomplete (${outFile.length()} of $expectedSize bytes)")
+            }
+
+            val hasValidManifest = runCatching {
+                ZipFile(outFile).use { zip -> zip.getEntry("AndroidManifest.xml") != null }
+            }.getOrDefault(false)
+            if (!hasValidManifest) {
+                runCatching { outFile.delete() }
+                throw IllegalStateException("Downloaded APK package is corrupted or truncated")
             }
 
             val actualSha = md.digest().joinToString("") { "%02x".format(it) }

@@ -62,6 +62,8 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -99,6 +101,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.fetchbird.android.FetchBirdApp
 import org.fetchbird.android.data.preferences.AppSettingsState
+import org.fetchbird.android.domain.model.PlaylistProbeResult
 import org.fetchbird.android.domain.model.ProbeMetadata
 import org.fetchbird.android.domain.model.SocialMediaFormatOption
 import org.fetchbird.android.domain.util.FormatUtils
@@ -211,9 +214,13 @@ private fun ShareOverlaySheetHost(
     var isProbing by remember(sharedUrl) { mutableStateOf(false) }
     var probeError by remember(sharedUrl) { mutableStateOf<String?>(null) }
     var probed by remember(sharedUrl) { mutableStateOf<ProbeMetadata?>(null) }
+    var playlistResult by remember(sharedUrl) { mutableStateOf<PlaylistProbeResult?>(null) }
+    var selectedPlaylistIds by remember(sharedUrl) { mutableStateOf<Set<String>>(emptySet()) }
+    var playlistSubfolder by remember(sharedUrl) { mutableStateOf(true) }
     var probeJob by remember { mutableStateOf<Job?>(null) }
 
     val initialIsSocial = remember(sharedUrl) { SocialUrlClassifier.isSocialMediaUrl(sharedUrl) }
+    val isExplicitPlaylist = remember(sharedUrl) { SocialUrlClassifier.hasExplicitPlaylistPath(sharedUrl) }
     val defaultSocialOptions = remember {
         SocialUrlClassifier.defaultFormats.filter { it.maxHeight == null || it.maxHeight <= 1080 }
     }
@@ -263,16 +270,27 @@ private fun ShareOverlaySheetHost(
             isProbing = true
             probeError = null
             try {
-                app.transferEngine.probeUrl(url).onSuccess { meta ->
-                    probed = meta
-                    if (!customNameEdited && (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch")) {
-                        val activeExt = meta.formatOptions.firstOrNull { it.id == selectedFormatId }?.ext
-                        val base = meta.suggestedFilename.substringBeforeLast('.').ifBlank { "media" }
-                        filename = if (activeExt != null) "$base.$activeExt" else meta.suggestedFilename
+                if (SocialUrlClassifier.hasExplicitPlaylistPath(url)) {
+                    app.transferEngine.probePlaylist(url).onSuccess { pl ->
+                        playlistResult = pl
+                        selectedPlaylistIds = pl.entries.mapTo(LinkedHashSet()) { it.id }
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            probeError = err.message ?: "Could not load playlist"
+                        }
                     }
-                }.onFailure { err ->
-                    if (err !is CancellationException) {
-                        probeError = err.message ?: "Could not inspect link"
+                } else {
+                    app.transferEngine.probeUrl(url).onSuccess { meta ->
+                        probed = meta
+                        if (!customNameEdited && (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch")) {
+                            val activeExt = meta.formatOptions.firstOrNull { it.id == selectedFormatId }?.ext
+                            val base = meta.suggestedFilename.substringBeforeLast('.').ifBlank { "media" }
+                            filename = if (activeExt != null) "$base.$activeExt" else meta.suggestedFilename
+                        }
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            probeError = err.message ?: "Could not inspect link"
+                        }
                     }
                 }
             } finally {
@@ -329,6 +347,28 @@ private fun ShareOverlaySheetHost(
 
     fun submitTask(startImmediately: Boolean) {
         if (isSubmitting || sharedUrl.isBlank()) return
+        if (isExplicitPlaylist) {
+            val pl = playlistResult ?: return
+            val picked = pl.entries.filter { it.id in selectedPlaylistIds }
+            if (picked.isEmpty()) return
+            isSubmitting = true
+            scope.launch {
+                app.transferEngine.enqueuePlaylistEntries(
+                    playlistTitle = pl.title,
+                    entries = picked,
+                    formatId = selectedFormatId,
+                    saveInSubfolder = playlistSubfolder,
+                    workerCount = workerSlider.toInt().coerceIn(1, 16),
+                    wifiOnly = wifiOnly,
+                    startImmediately = startImmediately
+                )
+                onEnqueued(
+                    if (startImmediately) "Downloading ${picked.size} playlist items"
+                    else "Added ${picked.size} playlist items to queue"
+                )
+            }
+            return
+        }
         isSubmitting = true
         scope.launch {
             val resolvedProbe = (probed ?: if (isMediaSheet) {
@@ -458,7 +498,13 @@ private fun ShareOverlaySheetHost(
                                     textColor = FetchbirdTokens.OnPrimaryContainer,
                                     containerColor = FetchbirdTokens.PrimaryContainer
                                 )
-                                probed?.durationSeconds?.let { dur ->
+                                playlistResult?.let { pl ->
+                                    StatusIndicator(
+                                        text = "${pl.entries.size} videos",
+                                        textColor = FetchbirdTokens.OnSurfaceVariant,
+                                        containerColor = FetchbirdTokens.Surface
+                                    )
+                                } ?: probed?.durationSeconds?.let { dur ->
                                     StatusIndicator(
                                         text = FormatUtils.formatEta(dur),
                                         textColor = FetchbirdTokens.OnSurfaceVariant,
@@ -472,7 +518,7 @@ private fun ShareOverlaySheetHost(
                                         color = FetchbirdTokens.Primary
                                     )
                                     Text(
-                                        text = "Checking formats...",
+                                        text = if (isExplicitPlaylist) "Loading playlist..." else "Checking formats...",
                                         style = FetchbirdType.Supporting,
                                         color = FetchbirdTokens.Primary
                                     )
@@ -523,11 +569,12 @@ private fun ShareOverlaySheetHost(
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            val headerTitle = probed?.suggestedFilename
-                                ?.substringBeforeLast('.')
-                                ?.takeIf { it.isNotBlank() && it != "watch" && it != "video" }
+                            val headerTitle = playlistResult?.title?.takeIf { it.isNotBlank() }
+                                ?: probed?.suggestedFilename
+                                    ?.substringBeforeLast('.')
+                                    ?.takeIf { it.isNotBlank() && it != "watch" && it != "video" && it != "playlist" }
                                 ?: titleHint
-                                ?: "Download link"
+                                ?: if (isExplicitPlaylist) "Playlist" else "Download link"
                             Text(
                                 text = headerTitle,
                                 style = FetchbirdType.SectionHeading,
@@ -536,7 +583,9 @@ private fun ShareOverlaySheetHost(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subtitleText = buildString {
-                                probed?.uploader?.takeIf { it.isNotBlank() }?.let {
+                                val uploaderName = playlistResult?.uploader?.takeIf { it.isNotBlank() }
+                                    ?: probed?.uploader?.takeIf { it.isNotBlank() }
+                                uploaderName?.let {
                                     append("@$it · ")
                                 }
                                 append(sharedUrl)
@@ -744,36 +793,142 @@ private fun ShareOverlaySheetHost(
                             }
                         }
 
-                        // Editable File Name
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("File name", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = FetchBirdDimensions.MinTouchTarget)
-                                    .clip(FetchBirdShapes.Input)
-                                    .background(FetchbirdTokens.SurfaceContainer)
-                                    .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Input)
-                                    .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (filename.isEmpty()) {
-                                        Text("Enter file name", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurfaceVariant)
+                        playlistResult?.let { pl ->
+                            val allSelected = selectedPlaylistIds.size == pl.entries.size
+                            Column(verticalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Xs)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = FetchBirdSpacing.Sm)) {
+                                        Text(
+                                            text = "Playlist videos",
+                                            style = FetchbirdType.Supporting,
+                                            color = FetchbirdTokens.OnSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${selectedPlaylistIds.size} of ${pl.entries.size} selected",
+                                            style = FetchbirdType.ItemTitle,
+                                            color = FetchbirdTokens.OnSurface
+                                        )
                                     }
-                                    BasicTextField(
-                                        value = filename,
-                                        onValueChange = {
-                                            filename = it
-                                            customNameEdited = true
-                                        },
-                                        singleLine = true,
-                                        textStyle = FetchbirdType.ItemTitle.copy(color = FetchbirdTokens.OnSurface),
-                                        cursorBrush = SolidColor(FetchbirdTokens.Primary),
-                                        modifier = Modifier.fillMaxWidth()
+                                    TextButton(
+                                        onClick = {
+                                            selectedPlaylistIds = if (allSelected) emptySet()
+                                            else pl.entries.mapTo(LinkedHashSet()) { it.id }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (allSelected) "Clear" else "Select all",
+                                            style = FetchbirdType.ButtonLabel,
+                                            color = FetchbirdTokens.Primary
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(FetchBirdShapes.Chip)
+                                        .background(FetchbirdTokens.SurfaceContainer)
+                                        .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.7f), FetchBirdShapes.Chip)
+                                        .clickable { playlistSubfolder = !playlistSubfolder }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = playlistSubfolder,
+                                        onCheckedChange = { playlistSubfolder = it },
+                                        colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.Primary)
                                     )
+                                    Text(
+                                        text = "Save into playlist subfolder",
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.OnSurface
+                                    )
+                                }
+
+                                pl.entries.take(40).forEach { entry ->
+                                    val checked = entry.id in selectedPlaylistIds
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(FetchBirdShapes.Chip)
+                                            .background(FetchbirdTokens.SurfaceContainer)
+                                            .clickable {
+                                                selectedPlaylistIds = if (checked) selectedPlaylistIds - entry.id else selectedPlaylistIds + entry.id
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { isChecked ->
+                                                selectedPlaylistIds = if (isChecked) selectedPlaylistIds + entry.id else selectedPlaylistIds - entry.id
+                                            },
+                                            colors = CheckboxDefaults.colors(checkedColor = FetchbirdTokens.Primary)
+                                        )
+                                        Text(
+                                            text = entry.title,
+                                            style = FetchbirdType.Supporting,
+                                            color = FetchbirdTokens.OnSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        entry.durationSeconds?.let { dur ->
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = FormatUtils.formatEta(dur),
+                                                style = FetchbirdType.MonoMetricSm,
+                                                color = FetchbirdTokens.OnSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pl.entries.size > 40) {
+                                    Text(
+                                        text = "+ ${pl.entries.size - 40} more videos included",
+                                        style = FetchbirdType.Supporting,
+                                        color = FetchbirdTokens.OnSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isExplicitPlaylist) {
+                            // Editable File Name
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("File name", style = FetchbirdType.Supporting, color = FetchbirdTokens.OnSurfaceVariant)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = FetchBirdDimensions.MinTouchTarget)
+                                        .clip(FetchBirdShapes.Input)
+                                        .background(FetchbirdTokens.SurfaceContainer)
+                                        .border(1.dp, FetchbirdTokens.OutlineVariant.copy(alpha = 0.8f), FetchBirdShapes.Input)
+                                        .padding(horizontal = FetchBirdSpacing.Md, vertical = FetchBirdSpacing.Md),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = null, tint = FetchbirdTokens.Primary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(FetchBirdSpacing.Sm))
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (filename.isEmpty()) {
+                                            Text("Enter file name", style = FetchbirdType.Body, color = FetchbirdTokens.OnSurfaceVariant)
+                                        }
+                                        BasicTextField(
+                                            value = filename,
+                                            onValueChange = {
+                                                filename = it
+                                                customNameEdited = true
+                                            },
+                                            singleLine = true,
+                                            textStyle = FetchbirdType.ItemTitle.copy(color = FetchbirdTokens.OnSurface),
+                                            cursorBrush = SolidColor(FetchbirdTokens.Primary),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -905,7 +1060,7 @@ private fun ShareOverlaySheetHost(
                                             }
                                         }
 
-                                        if (isMediaSheet) {
+                                        if (isMediaSheet && !isExplicitPlaylist) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
@@ -969,6 +1124,7 @@ private fun ShareOverlaySheetHost(
                     HorizontalDivider(color = FetchbirdTokens.OutlineVariant.copy(alpha = 0.6f))
 
                     // Bottom Action Bar
+                    val canSubmit = !isSubmitting && (!isExplicitPlaylist || (playlistResult != null && selectedPlaylistIds.isNotEmpty()))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -979,14 +1135,14 @@ private fun ShareOverlaySheetHost(
                         SecondaryButton(
                             text = "Queue",
                             onClick = { submitTask(startImmediately = false) },
-                            enabled = !isSubmitting,
+                            enabled = canSubmit,
                             icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
                             modifier = Modifier.weight(1f)
                         )
                         PrimaryButton(
-                            text = "Download",
+                            text = if (isExplicitPlaylist && playlistResult != null) "Download (${selectedPlaylistIds.size})" else "Download",
                             onClick = { submitTask(startImmediately = true) },
-                            enabled = !isSubmitting,
+                            enabled = canSubmit,
                             icon = Icons.Outlined.Download,
                             modifier = Modifier.weight(1.4f)
                         )

@@ -226,4 +226,32 @@ class SocialMediaExtractorTest {
         assertEquals("aria2c:-x 1 -s 1 -k 1M", SocialUrlClassifier.buildAria2cDownloaderArgs(0))
         assertEquals("aria2c:-x 16 -s 16 -k 1M", SocialUrlClassifier.buildAria2cDownloaderArgs(32))
     }
+
+    @Test
+    fun `extracts youtube playlist ids parses duration strings and detects explicit playlist urls`() {
+        assertEquals(
+            "PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj",
+            SocialUrlClassifier.extractYouTubePlaylistId("https://youtube.com/playlist?list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj&si=abc123")
+        )
+        assertEquals(
+            "PL12345_abc-XYZ",
+            SocialUrlClassifier.extractYouTubePlaylistId("https://music.youtube.com/playlist?list=PL12345_abc-XYZ")
+        )
+        assertEquals(
+            "PL987654321",
+            SocialUrlClassifier.extractYouTubePlaylistId("https://m.youtube.com/watch?v=LXb3EKWsInQ&list=PL987654321&index=2")
+        )
+        assertEquals(null, SocialUrlClassifier.extractYouTubePlaylistId("https://youtu.be/LXb3EKWsInQ"))
+        assertEquals(null, SocialUrlClassifier.extractYouTubePlaylistId("https://vimeo.com/showcase/12345"))
+
+        assertEquals(253L, SocialUrlClassifier.parseDurationTextToSeconds("4:13"))
+        assertEquals(3725L, SocialUrlClassifier.parseDurationTextToSeconds("1:02:05"))
+        assertEquals(45L, SocialUrlClassifier.parseDurationTextToSeconds("0:45"))
+        assertEquals(null, SocialUrlClassifier.parseDurationTextToSeconds("LIVE"))
+        assertEquals(null, SocialUrlClassifier.parseDurationTextToSeconds(null))
+
+        assertTrue(SocialUrlClassifier.hasExplicitPlaylistPath("https://youtube.com/playlist?list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj&si=abc"))
+        assertTrue(SocialUrlClassifier.hasExplicitPlaylistPath("Check this list https://m.youtube.com/playlist?list=PL123456!"))
+        assertFalse(SocialUrlClassifier.hasExplicitPlaylistPath("https://www.youtube.com/watch?v=LXb3EKWsInQ&list=PL123456"))
+    }
 }

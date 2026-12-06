@@ -340,12 +340,19 @@ class TransferEngine(
 
     suspend fun probePlaylist(rawUrl: String): Result<PlaylistProbeResult> = withContext(Dispatchers.IO) {
         val trimmed = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()
-        runCatching {
-            socialExtractor.extractPlaylist(
-                url = trimmed,
-                proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
-                cookiesFile = CookieExportManager.getCookiesFile(context)
-            )
+        try {
+            withTimeout(22_000L) {
+                runCatching {
+                    socialExtractor.extractPlaylist(
+                        url = trimmed,
+                        proxyUrl = settings.state.value.proxyConfig.toProxyUrl(),
+                        cookiesFile = CookieExportManager.getCookiesFile(context),
+                        proxyConfig = settings.state.value.proxyConfig
+                    )
+                }
+            }
+        } catch (timeout: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("Timed out loading playlist", timeout))
         }
     }
 

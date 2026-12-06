@@ -330,7 +330,8 @@ object SocialUrlClassifier {
     }
 
     fun hasExplicitPlaylistPath(rawUrl: String): Boolean {
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val candidate = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()
+        val uri = runCatching { URI(candidate) }.getOrNull() ?: return false
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
         val path = uri.rawPath?.lowercase(Locale.ROOT).orEmpty()
         return when {
@@ -343,6 +344,198 @@ object SocialUrlClassifier {
             host.contains("vimeo") -> path.contains("/showcase/")
             else -> path.contains("/playlist")
         }
+    }
+
+    internal fun extractYouTubePlaylistId(rawUrl: String): String? {
+        val candidate = FormatUtils.extractFirstHttpUrl(rawUrl) ?: rawUrl.trim()
+        val idPattern = Regex("^[A-Za-z0-9_-]{2,}$")
+        fun String?.validListId(): String? = this?.trim()?.takeIf { idPattern.matches(it) }
+
+        val uri = runCatching { URI(candidate) }.getOrNull()
+        val isYtHost = isYouTubeUrl(candidate) || Regex(
+            """^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:[/:?]|$)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(candidate)
+        if (!isYtHost) return null
+
+        if (uri != null) {
+            val queryPairs = uri.rawQuery.orEmpty().split('&')
+            for (pair in queryPairs) {
+                if (pair.isBlank()) continue
+                if (pair.substringBefore('=') == "list") {
+                    val value = runCatching { URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull()
+                    value.validListId()?.let { return it }
+                }
+            }
+        }
+        val regexMatch = Regex("""[?&]list=([A-Za-z0-9_-]{2,})""").find(candidate)
+        return regexMatch?.groupValues?.getOrNull(1).validListId()
+    }
+
+    internal fun parseDurationTextToSeconds(raw: String?): Long? {
+        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val parts = clean.split(':')
+        if (parts.size !in 2..3) return null
+        val nums = parts.map { it.trim().toLongOrNull() ?: return null }
+        if (nums.any { it < 0L }) return null
+        return when (nums.size) {
+            2 -> nums[0] * 60L + nums[1]
+            else -> nums[0] * 3600L + nums[1] * 60L + nums[2]
+        }?.takeIf { it > 0L }
+    }
+
+    internal fun parseInnerTubePlaylistJson(rawJson: String, sourceUrl: String): PlaylistProbeResult? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+
+        fun readTextObj(obj: JSONObject?): String? {
+            if (obj == null) return null
+            obj.optString("content", "").trim().takeIf { it.isNotEmpty() }?.let { return it }
+            obj.optString("simpleText", "").trim().takeIf { it.isNotEmpty() }?.let { return it }
+            val runs = obj.optJSONArray("runs") ?: return null
+            val sb = StringBuilder()
+            for (i in 0 until runs.length()) {
+                sb.append(runs.optJSONObject(i)?.optString("text", "").orEmpty())
+            }
+            return sb.toString().trim().takeIf { it.isNotEmpty() }
+        }
+
+        val playlistTitle = root.optJSONObject("metadata")
+            ?.optJSONObject("playlistMetadataRenderer")
+            ?.optString("title", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: root.optJSONObject("header")
+                ?.optJSONObject("pageHeaderRenderer")
+                ?.optString("pageTitle", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            ?: "Playlist"
+
+        var uploader: String? = null
+        val sidebarItems = root.optJSONObject("sidebar")
+            ?.optJSONObject("playlistSidebarRenderer")
+            ?.optJSONArray("items")
+        if (sidebarItems != null) {
+            for (i in 0 until sidebarItems.length()) {
+                val sec = sidebarItems.optJSONObject(i)?.optJSONObject("playlistSidebarSecondaryInfoRenderer") ?: continue
+                val ownerTitle = readTextObj(sec.optJSONObject("videoOwner")?.optJSONObject("videoOwnerRenderer")?.optJSONObject("title"))
+                if (!ownerTitle.isNullOrBlank()) {
+                    uploader = ownerTitle.replaceFirst(Regex("^by\\s+", RegexOption.IGNORE_CASE), "").trim()
+                    break
+                }
+            }
+        }
+        if (uploader.isNullOrBlank()) {
+            uploader = readTextObj(
+                root.optJSONObject("header")?.optJSONObject("playlistHeaderRenderer")?.optJSONObject("ownerText")
+            )?.replaceFirst(Regex("^by\\s+", RegexOption.IGNORE_CASE), "")?.trim()
+        }
+
+        val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
+        val entries = ArrayList<PlaylistEntry>()
+        val seenIds = LinkedHashSet<String>()
+        val stack = ArrayDeque<Any>()
+        stack.addLast(root)
+
+        fun pushChildrenReversed(node: Any) {
+            when (node) {
+                is JSONObject -> {
+                    val keys = node.names() ?: return
+                    for (i in keys.length() - 1 downTo 0) {
+                        val key = keys.optString(i)
+                        val child = node.opt(key)
+                        if (child is JSONObject || child is JSONArray) {
+                            stack.addLast(child)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in node.length() - 1 downTo 0) {
+                        val child = node.opt(i)
+                        if (child is JSONObject || child is JSONArray) {
+                            stack.addLast(child)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun extractLockupDuration(vm: JSONObject): Long? {
+            val overlays = vm.optJSONObject("contentImage")
+                ?.optJSONObject("thumbnailViewModel")
+                ?.optJSONArray("overlays")
+                ?: return null
+            for (i in 0 until overlays.length()) {
+                val badges = overlays.optJSONObject(i)
+                    ?.optJSONObject("thumbnailBottomOverlayViewModel")
+                    ?.optJSONArray("badges")
+                    ?: continue
+                for (b in 0 until badges.length()) {
+                    val txt = badges.optJSONObject(b)?.optJSONObject("thumbnailBadgeViewModel")?.optString("text", "")
+                    parseDurationTextToSeconds(txt)?.let { return it }
+                }
+            }
+            return null
+        }
+
+        while (stack.isNotEmpty() && entries.size < 100) {
+            val current = stack.removeLast()
+            if (current is JSONObject) {
+                val lockup = current.optJSONObject("lockupViewModel")
+                if (lockup != null) {
+                    val cType = lockup.optString("contentType", "")
+                    val vid = lockup.optString("contentId", "").trim()
+                    val title = readTextObj(
+                        lockup.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")?.optJSONObject("title")
+                    )
+                    if ((cType.isEmpty() || cType.contains("VIDEO", ignoreCase = true)) &&
+                        idPattern.matches(vid) &&
+                        !title.isNullOrBlank() &&
+                        title != "[Private video]" &&
+                        title != "[Deleted video]" &&
+                        seenIds.add(vid)
+                    ) {
+                        entries += PlaylistEntry(
+                            id = vid,
+                            title = title,
+                            url = "https://www.youtube.com/watch?v=$vid",
+                            durationSeconds = extractLockupDuration(lockup)
+                        )
+                    }
+                    continue
+                }
+                val pvr = current.optJSONObject("playlistVideoRenderer")
+                if (pvr != null) {
+                    val vid = pvr.optString("videoId", "").trim()
+                    val title = readTextObj(pvr.optJSONObject("title"))
+                    if (idPattern.matches(vid) &&
+                        !title.isNullOrBlank() &&
+                        title != "[Private video]" &&
+                        title != "[Deleted video]" &&
+                        seenIds.add(vid)
+                    ) {
+                        val dur = pvr.optString("lengthSeconds", "").toLongOrNull()?.takeIf { it > 0L }
+                            ?: parseDurationTextToSeconds(readTextObj(pvr.optJSONObject("lengthText")))
+                        entries += PlaylistEntry(
+                            id = vid,
+                            title = title,
+                            url = "https://www.youtube.com/watch?v=$vid",
+                            durationSeconds = dur
+                        )
+                    }
+                    continue
+                }
+            }
+            pushChildrenReversed(current)
+        }
+
+        if (entries.isEmpty()) return null
+        return PlaylistProbeResult(
+            title = playlistTitle,
+            uploader = uploader?.takeIf { it.isNotBlank() },
+            sourceUrl = sourceUrl,
+            entries = entries
+        )
     }
 
     internal fun parsePlaylistJson(rawJson: String, sourceUrl: String): PlaylistProbeResult {
@@ -822,6 +1015,11 @@ class SocialMediaExtractor(private val context: Context) {
         val cachedAtMs: Long
     )
 
+    private data class CachedPlaylistEntry(
+        val result: PlaylistProbeResult,
+        val cachedAtMs: Long
+    )
+
     private val ytDlpInitMutex = Mutex()
     private val toolsInitMutex = Mutex()
     private val updateMutex = Mutex()
@@ -829,6 +1027,7 @@ class SocialMediaExtractor(private val context: Context) {
     private val autoUpdateAttempted = AtomicBoolean(false)
     private val infoCacheDir = File(context.cacheDir, "yt_info").apply { mkdirs() }
     private val probeMemoryCache = ConcurrentHashMap<String, CachedProbeEntry>()
+    private val playlistMemoryCache = ConcurrentHashMap<String, CachedPlaylistEntry>()
     private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     @Volatile
@@ -885,6 +1084,7 @@ class SocialMediaExtractor(private val context: Context) {
         val raw = url.trim()
         val normalized = SocialUrlClassifier.normalizeSocialUrl(raw)
         probeMemoryCache.keys.removeIf { it.startsWith("$normalized|") || it.startsWith("$raw|") }
+        playlistMemoryCache.keys.removeIf { it.startsWith("$normalized|") || it.startsWith("$raw|") }
         runCatching { infoCacheFile(normalized).delete() }
         runCatching { infoCacheFile(raw).delete() }
     }
@@ -1086,13 +1286,108 @@ class SocialMediaExtractor(private val context: Context) {
         )
     }
 
+    private fun fetchInnerTubeBrowsePlaylist(
+        playlistId: String,
+        clientObj: JSONObject,
+        userAgent: String,
+        clientNameHeader: String,
+        clientVersionHeader: String,
+        sourceUrl: String,
+        proxyConfig: ProxyConfig?
+    ): PlaylistProbeResult? {
+        val conn = (URL("https://youtubei.googleapis.com/youtubei/v1/browse?prettyPrint=false")
+            .openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 4000
+            readTimeout = 6000
+            instanceFollowRedirects = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("X-YouTube-Client-Name", clientNameHeader)
+            setRequestProperty("X-YouTube-Client-Version", clientVersionHeader)
+            setRequestProperty("User-Agent", userAgent)
+            proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
+        }
+        return try {
+            val payload = JSONObject().apply {
+                put("browseId", "VL$playlistId")
+                put("context", JSONObject().apply {
+                    put("client", clientObj)
+                })
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            SocialUrlClassifier.parseInnerTubePlaylistJson(body, sourceUrl)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun tryFastYouTubePlaylistExtract(trimmed: String, proxyConfig: ProxyConfig?): PlaylistProbeResult? {
+        val playlistId = SocialUrlClassifier.extractYouTubePlaylistId(trimmed) ?: return null
+        val webClient = JSONObject().apply {
+            put("hl", "en")
+            put("gl", "US")
+            put("clientName", "WEB")
+            put("clientVersion", "2.20250301.00.00")
+        }
+        fetchInnerTubeBrowsePlaylist(
+            playlistId = playlistId,
+            clientObj = webClient,
+            userAgent = DESKTOP_CHROME_UA,
+            clientNameHeader = "1",
+            clientVersionHeader = "2.20250301.00.00",
+            sourceUrl = trimmed,
+            proxyConfig = proxyConfig
+        )?.let { return it }
+
+        val androidClient = JSONObject().apply {
+            put("hl", "en")
+            put("gl", "US")
+            put("clientName", "ANDROID")
+            put("clientVersion", "20.10.38")
+            put("androidSdkVersion", 30)
+        }
+        return fetchInnerTubeBrowsePlaylist(
+            playlistId = playlistId,
+            clientObj = androidClient,
+            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+            clientNameHeader = "3",
+            clientVersionHeader = "20.10.38",
+            sourceUrl = trimmed,
+            proxyConfig = proxyConfig
+        )
+    }
+
     suspend fun extractPlaylist(
         url: String,
         proxyUrl: String? = null,
-        cookiesFile: File? = null
+        cookiesFile: File? = null,
+        proxyConfig: ProxyConfig? = null
     ): PlaylistProbeResult = withContext(Dispatchers.IO) {
-        ensureInitialized()
         val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
+        val cacheKey = "$trimmed|${proxyUrl.orEmpty()}"
+
+        playlistMemoryCache[cacheKey]?.let { entry ->
+            if ((System.currentTimeMillis() - entry.cachedAtMs) in 0L..INFO_CACHE_TTL_MS) {
+                return@withContext entry.result
+            }
+            playlistMemoryCache.remove(cacheKey)
+        }
+
+        if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+            tryFastYouTubePlaylistExtract(trimmed, proxyConfig)?.let { fast ->
+                playlistMemoryCache[cacheKey] = CachedPlaylistEntry(fast, System.currentTimeMillis())
+                return@withContext fast
+            }
+        }
+
+        ensureYtDlpInitialized()
         val request = YoutubeDLRequest(trimmed).apply {
             applyCommonOptions(
                 this,
@@ -1100,15 +1395,26 @@ class SocialMediaExtractor(private val context: Context) {
                 includeRemoteComponents = false,
                 allowPlaylist = true,
                 proxyUrl = proxyUrl,
-                cookiesFile = cookiesFile
+                cookiesFile = cookiesFile,
+                socketTimeoutSeconds = 10,
+                extractorRetries = 1
             )
+            addOption("--force-ipv4")
             addOption("--yes-playlist")
             addOption("--flat-playlist")
             addOption("--playlist-end", "100")
             addOption("--dump-single-json")
         }
-        val response = activeWithTracking {
-            YoutubeDL.getInstance().execute(request)
+        val probeProcessId = "pl_${UUID.randomUUID()}"
+        val response = try {
+            withTimeout(18_000L) {
+                activeWithTracking {
+                    YoutubeDL.getInstance().execute(request, probeProcessId)
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { YoutubeDL.getInstance().destroyProcessById(probeProcessId) }
+            throw t
         }
         val rawJson = response.out?.trim().orEmpty()
         if (!rawJson.startsWith("{")) {
@@ -1118,6 +1424,7 @@ class SocialMediaExtractor(private val context: Context) {
         if (parsed.entries.isEmpty()) {
             throw IllegalStateException("No playable items found in playlist")
         }
+        playlistMemoryCache[cacheKey] = CachedPlaylistEntry(parsed, System.currentTimeMillis())
         parsed
     }
 
@@ -1196,6 +1503,9 @@ class SocialMediaExtractor(private val context: Context) {
                                 extractorRetries = 1
                             )
                             addOption("--force-ipv4")
+                            if (SocialUrlClassifier.hasExplicitPlaylistPath(trimmed)) {
+                                addOption("--playlist-items", "1")
+                            }
                             if (SocialUrlClassifier.isYouTubeUrl(trimmed) && (cookiesFile == null || !cookiesFile.isFile || cookiesFile.length() <= 32L)) {
                                 addOption("--extractor-args", "youtube:player_client=android,ios,web_safari")
                             }

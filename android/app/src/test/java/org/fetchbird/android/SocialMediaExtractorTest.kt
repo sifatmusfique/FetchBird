@@ -254,4 +254,115 @@ class SocialMediaExtractorTest {
         assertTrue(SocialUrlClassifier.hasExplicitPlaylistPath("Check this list https://m.youtube.com/playlist?list=PL123456!"))
         assertFalse(SocialUrlClassifier.hasExplicitPlaylistPath("https://www.youtube.com/watch?v=LXb3EKWsInQ&list=PL123456"))
     }
+
+    @Test
+    fun `parses innertube direct stream urls and selects direct plans cleanly`() {
+        val rawInnerTube = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {"videoId": "dQw4w9WgXcQ", "title": "Sample Clip", "author": "Tester", "lengthSeconds": "100"},
+              "streamingData": {
+                "formats": [
+                  {"height": 360, "mimeType": "video/mp4; codecs=\"avc1\"", "contentLength": "8000000", "fps": 30, "url": "https://cdn.example.com/360_muxed.mp4"}
+                ],
+                "adaptiveFormats": [
+                  {"height": 720, "mimeType": "video/mp4; codecs=\"avc1\"", "contentLength": "18000000", "fps": 60, "url": "https://cdn.example.com/720_v.mp4"},
+                  {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "contentLength": "4000000", "averageBitrate": 128000, "url": "https://cdn.example.com/a.m4a"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val parsed = SocialUrlClassifier.parseInnerTubePlayerJson(rawInnerTube, userAgent = "TestAgent/1.0")
+        assertTrue(parsed != null)
+        assertEquals("https://cdn.example.com/720_v.mp4", parsed!!.formats.first { it.height == 720 }.directUrl)
+        assertEquals("TestAgent/1.0", parsed.formats.first { it.height == 720 }.httpHeaders["User-Agent"])
+
+        val plan720 = SocialUrlClassifier.selectDirectStreams(parsed.formats, SocialUrlClassifier.resolveFormatOption("720p"))
+        assertEquals("https://cdn.example.com/720_v.mp4", plan720?.video?.directUrl)
+        assertEquals("https://cdn.example.com/a.m4a", plan720?.audio?.directUrl)
+        assertEquals("mp4", plan720?.outputExt)
+
+        val planM4a = SocialUrlClassifier.selectDirectStreams(parsed.formats, SocialUrlClassifier.resolveFormatOption("audio_m4a"))
+        assertEquals(null, planM4a?.video)
+        assertEquals("https://cdn.example.com/a.m4a", planM4a?.audio?.directUrl)
+        assertEquals("m4a", planM4a?.outputExt)
+
+        val planMp3 = SocialUrlClassifier.selectDirectStreams(parsed.formats, SocialUrlClassifier.resolveFormatOption("audio_mp3_320"))
+        assertEquals(null, planMp3?.video)
+        assertEquals("mp3", planMp3?.outputExt)
+
+        val igProgressive = listOf(
+            SocialRawFormat(height = 1080, ext = "mp4", hasVideo = true, hasAudio = true, fileSizeBytes = 12_000_000L, directUrl = "https://ig.example.com/reel.mp4")
+        )
+        val planIg = SocialUrlClassifier.selectDirectStreams(igProgressive, SocialUrlClassifier.resolveFormatOption("best_hd"))
+        assertEquals("https://ig.example.com/reel.mp4", planIg?.video?.directUrl)
+        assertEquals(null, planIg?.audio)
+        assertEquals("mp4", planIg?.outputExt)
+    }
+
+    @Test
+    fun `parses downloaded bytes and keeps multi-stream progress strictly monotonic`() {
+        assertEquals(
+            (14.3 * 1024 * 1024).toLong(),
+            SocialUrlClassifier.parseDownloadedBytesFromProgressLine("[#1a2b3c 14.3MiB/18.6MiB(76%) CN:8 DL:7.3MiB ETA:0s]")
+        )
+        assertEquals(
+            12_300_000L,
+            SocialUrlClassifier.parseDownloadedBytesFromProgressLine("[download]  12.3% of  100.00MB at  5.00MB/s ETA 00:18")
+        )
+
+        val tracker = SocialUrlClassifier.SocialProgressTracker(initialExpectedTotal = 28_500_000L)
+        val pcts = mutableListOf<Int>()
+        fun record(sample: Pair<Long, Long?>) {
+            val tot = sample.second ?: return
+            pcts += ((sample.first.toDouble() / tot.toDouble()) * 100.0).toInt()
+        }
+
+        // Stream 1 (video ~18.6MB) progresses cleanly against 28.5MB estimate
+        record(tracker.sample(14_300_000L, 18_600_000L, diskCompleted = 0L, diskActivePart = 14_300_000L))
+        record(tracker.sample(18_400_000L, 18_600_000L, diskCompleted = 18_400_000L, diskActivePart = 0L))
+
+        // Stream 2 (audio ~14.2MB) starts, raising combined total above initial estimate -> % must NOT drop
+        tracker.onNewStreamDestination()
+        record(tracker.sample(100_000L, 14_200_000L, diskCompleted = 18_400_000L, diskActivePart = 100_000L))
+        record(tracker.sample(10_000_000L, 14_200_000L, diskCompleted = 18_400_000L, diskActivePart = 10_000_000L))
+
+        // Muxing phase freezes cleanly at 99%
+        tracker.onPostProcessingStarted()
+        val post = tracker.sample(null, null, diskCompleted = 32_600_000L, diskActivePart = 0L)
+        record(post)
+
+        for (i in 1 until pcts.size) {
+            assertTrue("Expected monotonic progress, got $pcts", pcts[i] >= pcts[i - 1])
+        }
+        assertEquals(99, pcts.last())
+    }
+
+    @Test
+    fun `computeWindowSpeedBps stays stable across quiet ticks and drops on full stall`() {
+        val burstThenQuiet = listOf(
+            0L to 0L,
+            350L to 2_000_000L,
+            700L to 2_000_000L,
+            1_050L to 2_000_000L
+        )
+        val steadySpeed = SocialUrlClassifier.computeWindowSpeedBps(burstThenQuiet, previousSmoothed = 1_500_000L)
+        assertTrue("Quiet boundary ticks inside window should not snap speed to 0, got $steadySpeed", steadySpeed > 1_000_000L)
+
+        // Sudden huge burst should be damped by EMA rather than jumping 1:1
+        val spikeSamples = listOf(
+            0L to 0L,
+            1_000L to 10_000_000L
+        )
+        val damped = SocialUrlClassifier.computeWindowSpeedBps(spikeSamples, previousSmoothed = 2_000_000L)
+        assertEquals(4_400_000L, damped)
+
+        // Full 2+ second stall with zero delta across the whole window resets cleanly to 0
+        val stalledSamples = listOf(
+            1_000L to 5_000_000L,
+            3_100L to 5_000_000L
+        )
+        assertEquals(0L, SocialUrlClassifier.computeWindowSpeedBps(stalledSamples, previousSmoothed = 2_000_000L))
+    }
 }

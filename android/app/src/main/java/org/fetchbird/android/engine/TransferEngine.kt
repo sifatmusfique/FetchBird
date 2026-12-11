@@ -1955,6 +1955,7 @@ class TransferEngine(
         val stagingFile = File(stagingDir, updatedEntity.stagingKey)
         var peak = 0L
         var resolvedTotal = expectedSize
+        var maxFraction = 0f
         val history = ArrayDeque<Long>(60)
         val currentSettings = settings.state.value
 
@@ -1972,6 +1973,8 @@ class TransferEngine(
                 sponsorBlockEnabled = currentSettings.sponsorBlockEnabled,
                 proxyUrl = currentSettings.proxyConfig.toProxyUrl(),
                 cookiesFile = CookieExportManager.getCookiesFile(context),
+                proxyConfig = currentSettings.proxyConfig,
+                expectedTotalBytesHint = expectedSize,
                 isCancelled = { cancelFlag.get() }
             ) { pct, bytesWritten, totalBytesHint, speedBps, etaSec ->
                 if (cancelFlag.get()) return@downloadMedia
@@ -1979,12 +1982,21 @@ class TransferEngine(
                 if (history.size >= 60) history.removeFirst()
                 history.addLast(speedBps)
                 if (totalBytesHint != null && totalBytesHint > 0L) {
-                    resolvedTotal = totalBytesHint.coerceAtLeast(bytesWritten)
+                    resolvedTotal = if (maxFraction == 0f) {
+                        maxOf(totalBytesHint, bytesWritten)
+                    } else {
+                        maxOf(resolvedTotal ?: 0L, totalBytesHint, bytesWritten)
+                    }
                 } else if (resolvedTotal == null && pct > 1f && bytesWritten > 0L) {
                     resolvedTotal = ((bytesWritten.toDouble() / pct) * 100.0).toLong().coerceAtLeast(bytesWritten)
                 }
+                val cappedBytes = resolvedTotal?.let { tot ->
+                    val rawFrac = (bytesWritten.toFloat() / tot.toFloat()).coerceIn(0f, 0.99f)
+                    if (rawFrac > maxFraction) maxFraction = rawFrac
+                    maxOf(bytesWritten, (maxFraction * tot.toFloat()).toLong()).coerceAtMost((tot * 99L) / 100L)
+                } ?: bytesWritten
                 val eta = TransferResumePlanner.computeEtaSeconds(
-                    downloadedBytes = bytesWritten,
+                    downloadedBytes = cappedBytes,
                     totalBytes = resolvedTotal,
                     recentSpeedsBps = history,
                     fallbackEtaSec = etaSec
@@ -2000,7 +2012,7 @@ class TransferEngine(
                         workerSpeeds = mapOf(0 to speedBps)
                     )
                 )
-                downloadDao.updateProgress(updatedEntity.id, bytesWritten, resolvedTotal)
+                downloadDao.updateProgress(updatedEntity.id, cappedBytes, resolvedTotal)
             }
         } catch (t: Throwable) {
             if (cancelFlag.get()) {

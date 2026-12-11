@@ -8,6 +8,8 @@ import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -27,12 +29,14 @@ import org.fetchbird.android.network.ProxyConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CancellationException
@@ -50,7 +54,15 @@ internal data class SocialRawFormat(
     val fileSizeBytes: Long?,
     val tbrKbps: Int = 0,
     val abrKbps: Int = 0,
-    val fps: Int = 0
+    val fps: Int = 0,
+    val directUrl: String? = null,
+    val httpHeaders: Map<String, String> = emptyMap()
+)
+
+internal data class DirectMediaPlan(
+    val video: SocialRawFormat?,
+    val audio: SocialRawFormat?,
+    val outputExt: String
 )
 
 internal data class ExtractedSocialInfo(
@@ -669,6 +681,16 @@ object SocialUrlClassifier {
         RegexOption.IGNORE_CASE
     )
 
+    private val aria2cDownloadedRegex = Regex(
+        """^\s*\[#[^\s]+\s+([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|KB|MB|GB)\s*/""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ytDlpPercentRegex = Regex(
+        """\[download\]\s+([0-9]+(?:\.[0-9]+)?)%""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val ytDlpEtaRegex = Regex(
         """ETA\s+(?:(\d+):)?(\d+):(\d+)"""
     )
@@ -718,6 +740,150 @@ object SocialUrlClassifier {
         return parseSizeTokenBytes(match.groupValues[1], match.groupValues[2])
     }
 
+    internal fun parseDownloadedBytesFromProgressLine(line: String): Long? {
+        val trimmed = line.trimStart()
+        return when {
+            trimmed.startsWith("[#") -> {
+                val m = aria2cDownloadedRegex.find(trimmed) ?: return null
+                parseSizeTokenBytes(m.groupValues[1], m.groupValues[2])
+            }
+            trimmed.startsWith("[download]") -> {
+                val pctMatch = ytDlpPercentRegex.find(trimmed) ?: return null
+                val pct = pctMatch.groupValues[1].toDoubleOrNull() ?: return null
+                val total = parseTotalBytesFromProgressLine(trimmed) ?: return null
+                ((pct.coerceIn(0.0, 100.0) / 100.0) * total).toLong().coerceIn(0L, total)
+            }
+            else -> null
+        }
+    }
+
+    internal class SocialProgressTracker(initialExpectedTotal: Long?) {
+        private var completedStreamsBytes = 0L
+        private var currentStreamDownloaded = 0L
+        private var currentStreamTotal = 0L
+        private var maxFractionSoFar = 0f
+        private var stableExpectedTotal = initialExpectedTotal?.takeIf { it > 0L }
+        private var lockedAtPostProcessing = false
+
+        @Synchronized
+        fun onNewStreamDestination() {
+            if (currentStreamDownloaded > 0L || currentStreamTotal > 0L) {
+                completedStreamsBytes += maxOf(currentStreamDownloaded, currentStreamTotal)
+                currentStreamDownloaded = 0L
+                currentStreamTotal = 0L
+            }
+        }
+
+        @Synchronized
+        fun onPostProcessingStarted() {
+            lockedAtPostProcessing = true
+        }
+
+        @Synchronized
+        fun sample(
+            parsedDownloaded: Long?,
+            parsedTotal: Long?,
+            diskCompleted: Long,
+            diskActivePart: Long
+        ): Pair<Long, Long?> {
+            if (parsedTotal != null && parsedTotal > 0L) {
+                currentStreamTotal = maxOf(currentStreamTotal, parsedTotal)
+            }
+            if (parsedDownloaded != null && parsedDownloaded >= 0L) {
+                currentStreamDownloaded = maxOf(currentStreamDownloaded, parsedDownloaded)
+            }
+            if (diskActivePart > currentStreamDownloaded) {
+                currentStreamDownloaded = diskActivePart
+            }
+
+            val completedBase = if (completedStreamsBytes > 0L) completedStreamsBytes else diskCompleted
+            val rawDownloaded = if (completedStreamsBytes > 0L) {
+                completedStreamsBytes + currentStreamDownloaded
+            } else {
+                maxOf(diskCompleted + currentStreamDownloaded, currentStreamDownloaded)
+            }
+
+            val sumKnownTotal = if (currentStreamTotal > 0L) {
+                completedBase + currentStreamTotal
+            } else {
+                null
+            }
+            val effectiveTotal = listOfNotNull(stableExpectedTotal, sumKnownTotal, rawDownloaded.takeIf { it > 0L })
+                .maxOrNull()
+                ?.takeIf { it > 0L }
+            if (effectiveTotal != null) {
+                stableExpectedTotal = effectiveTotal
+            }
+
+            if (effectiveTotal == null) {
+                return rawDownloaded.coerceAtLeast(0L) to null
+            }
+
+            val capBytes = ((effectiveTotal * 99L) / 100L).coerceAtLeast(1L)
+            if (lockedAtPostProcessing) {
+                maxFractionSoFar = maxOf(maxFractionSoFar, 0.99f)
+                return capBytes to effectiveTotal
+            }
+
+            val rawFraction = (rawDownloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 0.99f)
+            if (rawFraction > maxFractionSoFar) {
+                maxFractionSoFar = rawFraction
+            }
+            val monotonicMinBytes = (maxFractionSoFar * effectiveTotal.toFloat()).toLong()
+            val reportedBytes = maxOf(rawDownloaded, monotonicMinBytes).coerceIn(0L, capBytes)
+            return reportedBytes to effectiveTotal
+        }
+    }
+
+    internal fun selectDirectStreams(
+        rawFormats: List<SocialRawFormat>,
+        option: SocialMediaFormatOption
+    ): DirectMediaPlan? {
+        fun pickBestAudio(preferredExt: String = "m4a"): SocialRawFormat? {
+            val audioCandidates = rawFormats.filter { !it.hasVideo && it.hasAudio && !it.directUrl.isNullOrBlank() }
+            if (audioCandidates.isEmpty()) return null
+            val preferred = audioCandidates.filter { it.ext.equals(preferredExt, true) }.ifEmpty { audioCandidates }
+            return preferred.maxWithOrNull(
+                compareBy<SocialRawFormat> { (it.fileSizeBytes ?: 0L) > 0L }
+                    .thenBy { it.abrKbps }
+                    .thenBy { it.fileSizeBytes ?: 0L }
+            )
+        }
+
+        if (option.isAudioOnly) {
+            val bestAudio = pickBestAudio("m4a")
+                ?: rawFormats.firstOrNull { !it.directUrl.isNullOrBlank() }
+                ?: return null
+            val outExt = option.audioFormatArg?.takeIf { it.isNotBlank() } ?: bestAudio.ext
+            return DirectMediaPlan(video = null, audio = bestAudio, outputExt = outExt)
+        }
+
+        val maxH = if (option.id == "best_hd") null else option.maxHeight
+        val directVideos = rawFormats.filter {
+            it.hasVideo && !it.directUrl.isNullOrBlank() && (maxH == null || it.height in 1..maxH)
+        }
+        if (directVideos.isEmpty()) return null
+
+        val maxMatchedHeight = directVideos.maxOf { it.height }
+        val atHeight = directVideos.filter { it.height == maxMatchedHeight }
+        val mp4OrAny = atHeight.filter { it.ext.equals("mp4", true) }.ifEmpty { atHeight }
+        val bestVideo = mp4OrAny.maxWithOrNull(
+            compareBy<SocialRawFormat> { it.hasAudio }
+                .thenBy { it.fps >= 60 }
+                .thenBy { (it.fileSizeBytes ?: 0L) > 0L }
+                .thenBy { it.fileSizeBytes ?: 0L }
+                .thenBy { it.tbrKbps }
+        ) ?: return null
+
+        if (bestVideo.hasAudio) {
+            val outExt = if (bestVideo.ext.equals("mp4", true)) "mp4" else bestVideo.ext
+            return DirectMediaPlan(video = bestVideo, audio = null, outputExt = outExt)
+        }
+
+        val bestAudio = pickBestAudio("m4a") ?: return null
+        return DirectMediaPlan(video = bestVideo, audio = bestAudio, outputExt = "mp4")
+    }
+
     internal fun parseEtaSecondsFromProgressLine(line: String): Long? {
         val trimmed = line.trimStart()
         return when {
@@ -749,6 +915,21 @@ object SocialUrlClassifier {
         if (rawSample <= 0L) return 0L
         if (previousSmoothed <= 0L) return rawSample
         return ((previousSmoothed * 65L) + (rawSample * 35L)) / 100L
+    }
+
+    internal fun computeWindowSpeedBps(samples: List<Pair<Long, Long>>, previousSmoothed: Long): Long {
+        if (samples.size < 2) return previousSmoothed.coerceAtLeast(0L)
+        val first = samples.first()
+        val last = samples.last()
+        val dtMs = (last.first - first.first).coerceAtLeast(0L)
+        if (dtMs < 150L) return previousSmoothed.coerceAtLeast(0L)
+        val deltaBytes = (last.second - first.second).coerceAtLeast(0L)
+        val windowBps = (deltaBytes * 1000L) / dtMs
+        if (windowBps <= 0L) {
+            return if (dtMs >= 2_000L) 0L else (previousSmoothed.coerceAtLeast(0L) * 60L) / 100L
+        }
+        if (previousSmoothed <= 0L) return windowBps
+        return ((previousSmoothed * 70L) + (windowBps * 30L)) / 100L
     }
 
     fun resolveFormatOption(formatIdOrRef: String?): SocialMediaFormatOption {
@@ -886,16 +1067,45 @@ object SocialUrlClassifier {
         return regexMatch?.groupValues?.getOrNull(1).validVideoId()
     }
 
+    private fun isDirectHttpStreamUrl(rawUrl: String?, protocol: String = ""): Boolean {
+        val clean = rawUrl?.trim().orEmpty()
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return false
+        val p = protocol.lowercase(Locale.ROOT)
+        if (p.contains("m3u8") || p.contains("dash") || p.contains("rtmp")) return false
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower.contains(".m3u8") || lower.contains(".mpd") || lower.contains("/manifest/")) return false
+        return true
+    }
+
+    private fun parseHttpHeadersMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optString(k, "").trim()
+            if (k.isNotBlank() && v.isNotBlank()) {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
     internal fun parseYtDlpInfoJson(rawJson: String): ExtractedSocialInfo {
         val json = JSONObject(rawJson)
+        val rootHeaders = parseHttpHeadersMap(json.optJSONObject("http_headers"))
         val fmtArray = json.optJSONArray("formats")
-        val parsedFormats = if (fmtArray != null) {
+        var parsedFormats = if (fmtArray != null) {
             List(fmtArray.length()) { idx ->
                 val obj = fmtArray.optJSONObject(idx) ?: return@List null
                 val exactSize = obj.optLong("filesize", -1L).takeIf { it > 0L }
                     ?: obj.optLong("filesize_approx", -1L).takeIf { it > 0L }
                 val vCodec = obj.optString("vcodec", "")
                 val aCodec = obj.optString("acodec", "")
+                val fmtUrl = obj.optString("url", "").trim()
+                val fmtProto = obj.optString("protocol", "")
+                val direct = fmtUrl.takeIf { isDirectHttpStreamUrl(it, fmtProto) }
+                val headers = parseHttpHeadersMap(obj.optJSONObject("http_headers")).ifEmpty { rootHeaders }
                 SocialRawFormat(
                     height = obj.optInt("height", 0),
                     ext = obj.optString("ext", "mp4").ifBlank { "mp4" },
@@ -904,11 +1114,39 @@ object SocialUrlClassifier {
                     fileSizeBytes = exactSize,
                     tbrKbps = obj.optDouble("tbr", 0.0).toInt().coerceAtLeast(0),
                     abrKbps = obj.optDouble("abr", 0.0).toInt().coerceAtLeast(0),
-                    fps = obj.optDouble("fps", 0.0).toInt().coerceAtLeast(0)
+                    fps = obj.optDouble("fps", 0.0).toInt().coerceAtLeast(0),
+                    directUrl = direct,
+                    httpHeaders = headers
                 )
             }.filterNotNull()
         } else {
             emptyList()
+        }
+        if (parsedFormats.isEmpty()) {
+            val rootUrl = json.optString("url", "").trim()
+            val rootProto = json.optString("protocol", "")
+            if (isDirectHttpStreamUrl(rootUrl, rootProto)) {
+                val rootSize = json.optLong("filesize", -1L).takeIf { it > 0L }
+                    ?: json.optLong("filesize_approx", -1L).takeIf { it > 0L }
+                val vCodec = json.optString("vcodec", "")
+                val aCodec = json.optString("acodec", "")
+                val rootExt = json.optString("ext", "mp4").ifBlank { "mp4" }
+                val isAudioExt = rootExt.equals("m4a", true) || rootExt.equals("mp3", true) || rootExt.equals("opus", true)
+                parsedFormats = listOf(
+                    SocialRawFormat(
+                        height = json.optInt("height", if (isAudioExt) 0 else 720),
+                        ext = rootExt,
+                        hasVideo = if (vCodec.isNotBlank()) vCodec != "none" else !isAudioExt,
+                        hasAudio = if (aCodec.isNotBlank()) aCodec != "none" else true,
+                        fileSizeBytes = rootSize,
+                        tbrKbps = json.optDouble("tbr", 0.0).toInt().coerceAtLeast(0),
+                        abrKbps = json.optDouble("abr", 0.0).toInt().coerceAtLeast(0),
+                        fps = json.optDouble("fps", 0.0).toInt().coerceAtLeast(0),
+                        directUrl = rootUrl,
+                        httpHeaders = rootHeaders
+                    )
+                )
+            }
         }
         return ExtractedSocialInfo(
             title = json.optString("title", "").takeIf { it.isNotBlank() },
@@ -921,7 +1159,7 @@ object SocialUrlClassifier {
         )
     }
 
-    internal fun parseInnerTubePlayerJson(rawJson: String): ExtractedSocialInfo? {
+    internal fun parseInnerTubePlayerJson(rawJson: String, userAgent: String = ""): ExtractedSocialInfo? {
         val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         val playability = json.optJSONObject("playabilityStatus")?.optString("status", "")
         if (!playability.equals("OK", ignoreCase = true)) return null
@@ -929,6 +1167,7 @@ object SocialUrlClassifier {
         val details = json.optJSONObject("videoDetails") ?: return null
         if (details.optBoolean("isLive", false)) return null
         val streaming = json.optJSONObject("streamingData") ?: return null
+        val defaultHeaders = if (userAgent.isNotBlank()) mapOf("User-Agent" to userAgent) else emptyMap()
 
         val formats = mutableListOf<SocialRawFormat>()
         fun collectStreams(arr: JSONArray?, muxedDefault: Boolean) {
@@ -953,6 +1192,7 @@ object SocialUrlClassifier {
                     ?: obj.optLong("bitrate", 0L).takeIf { it > 0L }
                     ?: 0L
                 val kbps = (bitrateBps / 1000L).toInt().coerceAtLeast(0)
+                val streamUrl = obj.optString("url", "").trim().takeIf { isDirectHttpStreamUrl(it) }
                 formats += SocialRawFormat(
                     height = if (hasVideo) obj.optInt("height", 0).coerceAtLeast(0) else 0,
                     ext = ext,
@@ -961,7 +1201,9 @@ object SocialUrlClassifier {
                     fileSizeBytes = contentLength,
                     tbrKbps = if (hasVideo) kbps else 0,
                     abrKbps = if (!hasVideo && hasAudio) kbps else 0,
-                    fps = if (hasVideo) obj.optInt("fps", 0).coerceAtLeast(0) else 0
+                    fps = if (hasVideo) obj.optInt("fps", 0).coerceAtLeast(0) else 0,
+                    directUrl = streamUrl,
+                    httpHeaders = if (streamUrl != null) defaultHeaders else emptyMap()
                 )
             }
         }
@@ -1020,7 +1262,13 @@ class SocialMediaExtractor(private val context: Context) {
         val cachedAtMs: Long
     )
 
+    private data class CachedExtractedInfo(
+        val info: ExtractedSocialInfo,
+        val cachedAtMs: Long
+    )
+
     private val ytDlpInitMutex = Mutex()
+    private val ffmpegInitMutex = Mutex()
     private val toolsInitMutex = Mutex()
     private val updateMutex = Mutex()
     private val activeExecutions = AtomicInteger(0)
@@ -1028,10 +1276,21 @@ class SocialMediaExtractor(private val context: Context) {
     private val infoCacheDir = File(context.cacheDir, "yt_info").apply { mkdirs() }
     private val probeMemoryCache = ConcurrentHashMap<String, CachedProbeEntry>()
     private val playlistMemoryCache = ConcurrentHashMap<String, CachedPlaylistEntry>()
+    private val extractedInfoMemoryCache = ConcurrentHashMap<String, CachedExtractedInfo>()
+    private val activeFfmpegProcesses = ConcurrentHashMap<String, Process>()
     private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     @Volatile
+    private var cachedVisitorData: String? = null
+
+    @Volatile
+    private var visitorDataFetchedAtMs: Long = 0L
+
+    @Volatile
     private var ytDlpInitialized = false
+
+    @Volatile
+    private var ffmpegInitialized = false
 
     @Volatile
     private var initialized = false
@@ -1050,13 +1309,24 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
+    suspend fun ensureFfmpegInitialized() {
+        if (ffmpegInitialized) return
+        ffmpegInitMutex.withLock {
+            if (ffmpegInitialized) return
+            withContext(Dispatchers.IO) {
+                FFmpeg.getInstance().init(context.applicationContext)
+                ffmpegInitialized = true
+            }
+        }
+    }
+
     suspend fun ensureInitialized() {
         ensureYtDlpInitialized()
+        ensureFfmpegInitialized()
         if (initialized) return
         toolsInitMutex.withLock {
             if (initialized) return
             withContext(Dispatchers.IO) {
-                FFmpeg.getInstance().init(context.applicationContext)
                 aria2cReady = runCatching {
                     Aria2c.getInstance().init(context.applicationContext)
                     true
@@ -1085,6 +1355,7 @@ class SocialMediaExtractor(private val context: Context) {
         val normalized = SocialUrlClassifier.normalizeSocialUrl(raw)
         probeMemoryCache.keys.removeIf { it.startsWith("$normalized|") || it.startsWith("$raw|") }
         playlistMemoryCache.keys.removeIf { it.startsWith("$normalized|") || it.startsWith("$raw|") }
+        extractedInfoMemoryCache.keys.removeIf { it.startsWith("$normalized|") || it.startsWith("$raw|") }
         runCatching { infoCacheFile(normalized).delete() }
         runCatching { infoCacheFile(raw).delete() }
     }
@@ -1159,6 +1430,53 @@ class SocialMediaExtractor(private val context: Context) {
         return parsed
     }
 
+    private fun getOrFetchVisitorData(proxyConfig: ProxyConfig?): String? {
+        val existing = cachedVisitorData
+        if (!existing.isNullOrBlank() && (System.currentTimeMillis() - visitorDataFetchedAtMs) in 0L..(30L * 60_000L)) {
+            return existing
+        }
+        val conn = (URL("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+            .openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 3000
+            readTimeout = 4000
+            instanceFollowRedirects = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("User-Agent", MOBILE_CHROME_UA)
+            proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
+        }
+        return try {
+            val payload = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("hl", "en")
+                        put("gl", "US")
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20250301.00.00")
+                    })
+                })
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return existing
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val fresh = JSONObject(body).optJSONObject("responseContext")?.optString("visitorData", "")?.trim()
+            if (!fresh.isNullOrBlank()) {
+                cachedVisitorData = fresh
+                visitorDataFetchedAtMs = System.currentTimeMillis()
+                fresh
+            } else {
+                existing
+            }
+        } catch (_: Throwable) {
+            existing
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun fetchInnerTubePlayerJson(
         videoId: String,
         clientObj: JSONObject,
@@ -1166,7 +1484,8 @@ class SocialMediaExtractor(private val context: Context) {
         clientNameHeader: String,
         clientVersionHeader: String,
         proxyConfig: ProxyConfig?,
-        endpointUrl: String = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+        endpointUrl: String = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+        visitorData: String? = null
     ): ExtractedSocialInfo? {
         val conn = (URL(endpointUrl)
             .openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
@@ -1180,6 +1499,9 @@ class SocialMediaExtractor(private val context: Context) {
             setRequestProperty("Origin", "https://www.youtube.com")
             setRequestProperty("X-YouTube-Client-Name", clientNameHeader)
             setRequestProperty("X-YouTube-Client-Version", clientVersionHeader)
+            if (!visitorData.isNullOrBlank()) {
+                setRequestProperty("X-Goog-Visitor-Id", visitorData)
+            }
             setRequestProperty("User-Agent", userAgent)
             proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
         }
@@ -1195,7 +1517,7 @@ class SocialMediaExtractor(private val context: Context) {
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            SocialUrlClassifier.parseInnerTubePlayerJson(body)
+            SocialUrlClassifier.parseInnerTubePlayerJson(body, userAgent)
         } catch (_: Throwable) {
             null
         } finally {
@@ -1205,6 +1527,34 @@ class SocialMediaExtractor(private val context: Context) {
 
     private fun tryFastYouTubeExtract(trimmed: String, proxyConfig: ProxyConfig?): ExtractedSocialInfo? {
         val videoId = SocialUrlClassifier.extractYouTubeVideoId(trimmed) ?: return null
+        val visitorData = getOrFetchVisitorData(proxyConfig)
+
+        val visionOsUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        val visionOsClient = JSONObject().apply {
+            put("hl", "en")
+            put("gl", "US")
+            put("clientName", "VISIONOS")
+            put("clientVersion", "1.02")
+            put("deviceMake", "Apple")
+            put("deviceModel", "RealityDevice17,1")
+            put("osName", "visionOS")
+            put("osVersion", "26.5.23O471")
+            put("userAgent", visionOsUa)
+            if (!visitorData.isNullOrBlank()) {
+                put("visitorData", visitorData)
+            }
+        }
+        fetchInnerTubePlayerJson(
+            videoId = videoId,
+            clientObj = visionOsClient,
+            userAgent = visionOsUa,
+            clientNameHeader = "101",
+            clientVersionHeader = "1.02",
+            proxyConfig = proxyConfig,
+            endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            visitorData = visitorData
+        )?.let { return it }
+
         val androidClient = JSONObject().apply {
             put("hl", "en")
             put("gl", "US")
@@ -1220,7 +1570,8 @@ class SocialMediaExtractor(private val context: Context) {
             clientNameHeader = "3",
             clientVersionHeader = "20.10.38",
             proxyConfig = proxyConfig,
-            endpointUrl = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+            endpointUrl = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+            visitorData = visitorData
         )?.let { return it }
 
         val iosClient = JSONObject().apply {
@@ -1240,7 +1591,8 @@ class SocialMediaExtractor(private val context: Context) {
             clientNameHeader = "5",
             clientVersionHeader = "20.10.4",
             proxyConfig = proxyConfig,
-            endpointUrl = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+            endpointUrl = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+            visitorData = visitorData
         )?.let { return it }
 
         return fetchInnerTubePlayerJson(
@@ -1250,7 +1602,8 @@ class SocialMediaExtractor(private val context: Context) {
             clientNameHeader = "3",
             clientVersionHeader = "20.10.38",
             proxyConfig = proxyConfig,
-            endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+            endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            visitorData = visitorData
         )
     }
 
@@ -1450,6 +1803,7 @@ class SocialMediaExtractor(private val context: Context) {
                 val info = SocialUrlClassifier.parseYtDlpInfoJson(cachedFile.readText())
                 val metadata = buildProbeMetadata(trimmed, info, startNs)
                 probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+                extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(info, System.currentTimeMillis())
                 return@withContext metadata
             }
         }
@@ -1458,6 +1812,7 @@ class SocialMediaExtractor(private val context: Context) {
             tryFastYouTubeExtract(trimmed, proxyConfig)?.let { fastInfo ->
                 val metadata = buildProbeMetadata(trimmed, fastInfo, startNs)
                 probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+                extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fastInfo, System.currentTimeMillis())
                 return@withContext metadata
             }
         }
@@ -1523,7 +1878,459 @@ class SocialMediaExtractor(private val context: Context) {
         }
         val metadata = buildProbeMetadata(trimmed, info, startNs)
         probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+        extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(info, System.currentTimeMillis())
         metadata
+    }
+
+    private fun buildLdLibraryPath(appCtx: Context): String {
+        val packagesRoot = File(File(appCtx.noBackupFilesDir, YoutubeDL.baseName), "packages")
+        return listOf("python", "ffmpeg", "aria2c")
+            .map { File(File(packagesRoot, it), "usr/lib").absolutePath }
+            .joinToString(":")
+    }
+
+    private suspend fun runFfmpeg(
+        downloadId: String,
+        args: List<String>,
+        isCancelled: () -> Boolean
+    ) {
+        ensureFfmpegInitialized()
+        if (isCancelled()) throw CancellationException("Canceled before muxing")
+        val appCtx = context.applicationContext
+        val ffmpegBin = File(appCtx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        if (!ffmpegBin.isFile) {
+            throw IllegalStateException("Bundled libffmpeg.so missing")
+        }
+        val pb = ProcessBuilder(listOf(ffmpegBin.absolutePath) + args).apply {
+            redirectErrorStream(true)
+            val existingLd = environment()["LD_LIBRARY_PATH"].orEmpty()
+            val libPath = buildLdLibraryPath(appCtx)
+            environment()["LD_LIBRARY_PATH"] = if (existingLd.isNotBlank()) "$libPath:$existingLd" else libPath
+        }
+        val proc = pb.start()
+        activeFfmpegProcesses[downloadId] = proc
+        try {
+            val tailOutput = StringBuilder()
+            proc.inputStream.bufferedReader().use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (isCancelled()) {
+                        proc.destroyForcibly()
+                        throw CancellationException("Canceled during muxing")
+                    }
+                    if (tailOutput.length > 2048) {
+                        tailOutput.delete(0, tailOutput.length - 1024)
+                    }
+                    tailOutput.append(line).append('\n')
+                    line = reader.readLine()
+                }
+            }
+            val exitCode = proc.waitFor()
+            if (isCancelled()) throw CancellationException("Canceled during muxing")
+            if (exitCode != 0) {
+                throw IllegalStateException("ffmpeg exited with $exitCode: ${tailOutput.toString().takeLast(300)}")
+            }
+        } finally {
+            activeFfmpegProcesses.remove(downloadId, proc)
+            runCatching { proc.destroyForcibly() }
+        }
+    }
+
+    private suspend fun downloadDirectStreamToFile(
+        url: String,
+        headers: Map<String, String>,
+        targetFile: File,
+        knownLength: Long?,
+        workerCount: Int,
+        speedLimitBytesPerSec: Long,
+        proxyConfig: ProxyConfig?,
+        isCancelled: () -> Boolean,
+        onDeltaBytes: (Long) -> Unit
+    ): Long {
+        fun openConn(targetUrl: String, rangeHeader: String? = null): HttpURLConnection {
+            val conn = (URL(targetUrl).openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 8000
+                readTimeout = 15_000
+                setRequestProperty("Accept-Encoding", "identity")
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (!headers.keys.any { it.equals("User-Agent", true) }) {
+                    setRequestProperty("User-Agent", MOBILE_CHROME_UA)
+                }
+                if (rangeHeader != null) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+                proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
+            }
+            return conn
+        }
+
+        val conns = workerCount.coerceIn(1, 16)
+        val bucketLock = Any()
+        var bucketTokens = 0L
+        var lastRefillNs = System.nanoTime()
+
+        fun throttleRead(bytesRead: Int) {
+            if (speedLimitBytesPerSec <= 0L || bytesRead <= 0) return
+            while (!isCancelled()) {
+                val sleepMs: Long
+                synchronized(bucketLock) {
+                    val nowNs = System.nanoTime()
+                    val elapsedNs = (nowNs - lastRefillNs).coerceAtLeast(0L)
+                    lastRefillNs = nowNs
+                    val maxBurst = maxOf(speedLimitBytesPerSec / 2L, 65_536L)
+                    bucketTokens = minOf(maxBurst, bucketTokens + (elapsedNs * speedLimitBytesPerSec) / 1_000_000_000L)
+                    if (bucketTokens >= bytesRead) {
+                        bucketTokens -= bytesRead
+                        return
+                    }
+                    val deficit = bytesRead - bucketTokens
+                    sleepMs = ((deficit * 1000L) / speedLimitBytesPerSec).coerceIn(5L, 250L)
+                }
+                Thread.sleep(sleepMs)
+            }
+        }
+
+        fun streamBodySequential(conn: HttpURLConnection): Long {
+            var written = 0L
+            conn.inputStream.use { input ->
+                targetFile.outputStream().buffered(65_536).use { out ->
+                    val buf = ByteArray(32_768)
+                    while (true) {
+                        if (isCancelled()) throw CancellationException("Canceled direct stream")
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        written += read
+                        onDeltaBytes(read.toLong())
+                        throttleRead(read)
+                    }
+                    out.flush()
+                }
+            }
+            return written
+        }
+
+        val expectedLen = knownLength?.takeIf { it > 0L }
+        if (conns <= 1 || (expectedLen != null && expectedLen < 1_048_576L)) {
+            val conn = openConn(url)
+            var useConn: HttpURLConnection = conn
+            return try {
+                var code = conn.responseCode
+                if (code == 403) {
+                    conn.disconnect()
+                    val rangeHdr = if (expectedLen != null) "bytes=0-${expectedLen - 1L}" else "bytes=0-"
+                    useConn = openConn(url, rangeHdr)
+                    code = useConn.responseCode
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("Direct HTTP $code for $url")
+                }
+                streamBodySequential(useConn)
+            } finally {
+                runCatching { useConn.disconnect() }
+            }
+        }
+
+        val firstChunkEnd = ((expectedLen ?: 1_048_576L) - 1L).coerceAtMost(1_048_575L)
+        val firstConn = openConn(url, "bytes=0-$firstChunkEnd")
+        var totalSize = -1L
+        var firstWritten = 0L
+        var fellBackToSequential = false
+        try {
+            val code = firstConn.responseCode
+            if (code == 200) {
+                fellBackToSequential = true
+                return streamBodySequential(firstConn)
+            }
+            if (code != 206) {
+                throw IllegalStateException("Direct ranged HTTP $code for $url")
+            }
+            val cr = firstConn.getHeaderField("Content-Range").orEmpty()
+            totalSize = cr.substringAfter('/', "").trim().toLongOrNull()
+                ?: expectedLen
+                ?: throw IllegalStateException("Missing total size in Content-Range: $cr")
+
+            RandomAccessFile(targetFile, "rw").use { raf ->
+                raf.setLength(totalSize)
+                raf.seek(0L)
+                firstConn.inputStream.use { input ->
+                    val buf = ByteArray(65_536)
+                    while (true) {
+                        if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        raf.write(buf, 0, read)
+                        firstWritten += read
+                        onDeltaBytes(read.toLong())
+                        throttleRead(read)
+                    }
+                }
+            }
+        } finally {
+            firstConn.disconnect()
+            if (!fellBackToSequential && isCancelled()) {
+                runCatching { targetFile.delete() }
+            }
+        }
+
+        if (firstWritten >= totalSize) {
+            return firstWritten
+        }
+
+        val chunkSize = 4_194_304L // 4 MiB work-stealing chunks
+        val nextOffset = AtomicLong(firstWritten)
+        coroutineScope {
+            val workers = minOf(conns, (((totalSize - firstWritten) + chunkSize - 1L) / chunkSize).toInt().coerceAtLeast(1))
+            val jobs = List(workers) {
+                async(Dispatchers.IO) {
+                    RandomAccessFile(targetFile, "rw").use { raf ->
+                        val buf = ByteArray(65_536)
+                        while (isActive && !isCancelled()) {
+                            val start = nextOffset.getAndAdd(chunkSize)
+                            if (start >= totalSize) break
+                            val end = minOf(totalSize - 1L, start + chunkSize - 1L)
+                            var highWater = start
+                            var attempt = 0
+                            while (true) {
+                                val chunkConn = openConn(url, "bytes=$highWater-$end")
+                                try {
+                                    val code = chunkConn.responseCode
+                                    if (code != 206 && code != 200) {
+                                        throw IllegalStateException("Chunk HTTP $code at bytes=$highWater-$end")
+                                    }
+                                    var pos = highWater
+                                    chunkConn.inputStream.use { input ->
+                                        while (true) {
+                                            if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                            val read = input.read(buf)
+                                            if (read <= 0) break
+                                            raf.seek(pos)
+                                            raf.write(buf, 0, read)
+                                            pos += read
+                                            if (pos > highWater) {
+                                                val fresh = pos - highWater
+                                                highWater = pos
+                                                onDeltaBytes(fresh)
+                                            }
+                                            throttleRead(read)
+                                        }
+                                    }
+                                    if (highWater <= end) {
+                                        throw IllegalStateException("Short chunk read: $highWater <= $end")
+                                    }
+                                    break
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    if (attempt >= 2 || isCancelled()) throw e
+                                    attempt++
+                                    delay(250L * attempt)
+                                } finally {
+                                    chunkConn.disconnect()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            jobs.awaitAll()
+        }
+        return totalSize
+    }
+
+    private suspend fun tryDirectFastDownload(
+        downloadId: String,
+        trimmedUrl: String,
+        formatOption: SocialMediaFormatOption,
+        workDir: File,
+        speedLimitBytesPerSec: Long,
+        workerCount: Int,
+        proxyUrl: String?,
+        proxyConfig: ProxyConfig?,
+        expectedTotalBytesHint: Long?,
+        isCancelled: () -> Boolean,
+        onProgress: suspend (progressPct: Float, downloadedBytes: Long, totalBytesHint: Long?, speedBps: Long, etaSeconds: Long?) -> Unit
+    ): File? {
+        val cacheKey = "$trimmedUrl|${proxyUrl.orEmpty()}"
+        var info: ExtractedSocialInfo? = extractedInfoMemoryCache[cacheKey]?.let { entry ->
+            if ((System.currentTimeMillis() - entry.cachedAtMs) in 0L..INFO_CACHE_TTL_MS) entry.info else null
+        }
+        if (info == null) {
+            info = getFreshInfoCacheFile(trimmedUrl)?.let { cachedFile ->
+                runCatching { SocialUrlClassifier.parseYtDlpInfoJson(cachedFile.readText()) }.getOrNull()
+            }
+        }
+        if (info == null && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
+            info = tryFastYouTubeExtract(trimmedUrl, proxyConfig)?.also { fresh ->
+                extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fresh, System.currentTimeMillis())
+            }
+        }
+        val resolvedInfo = info ?: return null
+        val plan = SocialUrlClassifier.selectDirectStreams(resolvedInfo.formats, formatOption) ?: return null
+
+        val knownVideoBytes = plan.video?.fileSizeBytes?.takeIf { it > 0L }
+        val knownAudioBytes = plan.audio?.fileSizeBytes?.takeIf { it > 0L }
+        val exactCombinedTotal = when {
+            plan.video != null && plan.audio != null ->
+                if (knownVideoBytes != null && knownAudioBytes != null) knownVideoBytes + knownAudioBytes else expectedTotalBytesHint
+            plan.video != null -> knownVideoBytes ?: expectedTotalBytesHint
+            else -> knownAudioBytes ?: expectedTotalBytesHint
+        }?.takeIf { it > 0L }
+
+        val transferred = AtomicLong(0L)
+        val needsFfmpeg = (plan.video != null && plan.audio != null) ||
+            (plan.video == null && plan.audio != null && !plan.outputExt.equals(plan.audio.ext, true))
+        val startNow = SystemClock.elapsedRealtime()
+        val speedWindow = ArrayDeque<Pair<Long, Long>>().apply { addLast(startNow to 0L) }
+        val smoothedSpeed = AtomicLong(0L)
+        val maxPct = AtomicReference(0f)
+
+        val videoFile = plan.video?.let { File(workDir, "direct_video.${it.ext}") }
+        val audioFile = plan.audio?.let { File(workDir, "direct_audio.${it.ext}") }
+        val finalPayload = File(workDir, "payload.${plan.outputExt}")
+
+        return try {
+            coroutineScope {
+                val ticker = launch(Dispatchers.IO) {
+                    while (isActive && !isCancelled()) {
+                        delay(350L)
+                        if (isCancelled()) break
+                        val now = SystemClock.elapsedRealtime()
+                        val currentBytes = transferred.get()
+                        speedWindow.addLast(now to currentBytes)
+                        while (speedWindow.size > 2 && (now - speedWindow.first.first) > 2_500L) {
+                            speedWindow.removeFirst()
+                        }
+                        val smooth = SocialUrlClassifier.computeWindowSpeedBps(speedWindow.toList(), smoothedSpeed.get())
+                        smoothedSpeed.set(smooth)
+                        val total = exactCombinedTotal?.coerceAtLeast(currentBytes)
+                        val pctRaw = if (total != null && total > 0L) {
+                            ((currentBytes.toFloat() / total.toFloat()) * 100f).coerceIn(0f, 99f)
+                        } else {
+                            0f
+                        }
+                        val monoPct = maxOf(maxPct.get(), pctRaw).also { maxPct.set(it) }
+                        val clampedBytes = if (total != null && total > 0L) {
+                            maxOf(currentBytes, ((monoPct / 100f) * total).toLong()).coerceAtMost((total * 99L) / 100L)
+                        } else {
+                            currentBytes
+                        }
+                        val eta = if (total != null && smooth > 0L) ((total - clampedBytes).coerceAtLeast(0L) / smooth) else null
+                        onProgress(monoPct, clampedBytes, total, smooth, eta)
+                    }
+                }
+
+                try {
+                    val splitWorkers = if (plan.video != null && plan.audio != null) {
+                        maxOf(1, (workerCount.coerceIn(1, 16) * 3) / 4) to maxOf(1, workerCount.coerceIn(1, 16) / 4)
+                    } else {
+                        workerCount.coerceIn(1, 16) to workerCount.coerceIn(1, 16)
+                    }
+                    val jobs = mutableListOf<kotlinx.coroutines.Deferred<Long>>()
+                    if (plan.video != null && videoFile != null && !plan.video.directUrl.isNullOrBlank()) {
+                        jobs += async(Dispatchers.IO) {
+                            downloadDirectStreamToFile(
+                                url = plan.video.directUrl,
+                                headers = plan.video.httpHeaders,
+                                targetFile = videoFile,
+                                knownLength = plan.video.fileSizeBytes,
+                                workerCount = splitWorkers.first,
+                                speedLimitBytesPerSec = speedLimitBytesPerSec,
+                                proxyConfig = proxyConfig,
+                                isCancelled = isCancelled,
+                                onDeltaBytes = { transferred.addAndGet(it) }
+                            )
+                        }
+                    }
+                    if (plan.audio != null && audioFile != null && !plan.audio.directUrl.isNullOrBlank()) {
+                        jobs += async(Dispatchers.IO) {
+                            downloadDirectStreamToFile(
+                                url = plan.audio.directUrl,
+                                headers = plan.audio.httpHeaders,
+                                targetFile = audioFile,
+                                knownLength = plan.audio.fileSizeBytes,
+                                workerCount = splitWorkers.second,
+                                speedLimitBytesPerSec = speedLimitBytesPerSec,
+                                proxyConfig = proxyConfig,
+                                isCancelled = isCancelled,
+                                onDeltaBytes = { transferred.addAndGet(it) }
+                            )
+                        }
+                    }
+                    jobs.awaitAll()
+                } finally {
+                    ticker.cancel()
+                }
+            }
+
+            if (isCancelled()) throw CancellationException("Direct fast download canceled")
+
+            val doneTotal = transferred.get().takeIf { it > 0L } ?: exactCombinedTotal
+            if (doneTotal != null && doneTotal > 0L) {
+                onProgress(99f, (doneTotal * 99L) / 100L, doneTotal, 0L, 0L)
+            }
+
+            when {
+                videoFile != null && audioFile != null -> {
+                    val aacCompatible = videoFile.extension.equals("mp4", true) &&
+                        (audioFile.extension.equals("m4a", true) || audioFile.extension.equals("mp4", true))
+                    val args = if (aacCompatible) {
+                        listOf(
+                            "-y", "-i", videoFile.absolutePath, "-i", audioFile.absolutePath,
+                            "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart",
+                            finalPayload.absolutePath
+                        )
+                    } else {
+                        listOf(
+                            "-y", "-i", videoFile.absolutePath, "-i", audioFile.absolutePath,
+                            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                            finalPayload.absolutePath
+                        )
+                    }
+                    runFfmpeg(downloadId, args, isCancelled)
+                    runCatching { videoFile.delete() }
+                    runCatching { audioFile.delete() }
+                }
+                videoFile != null -> {
+                    if (!videoFile.renameTo(finalPayload)) {
+                        videoFile.copyTo(finalPayload, overwrite = true)
+                        videoFile.delete()
+                    }
+                }
+                audioFile != null && !needsFfmpeg -> {
+                    if (!audioFile.renameTo(finalPayload)) {
+                        audioFile.copyTo(finalPayload, overwrite = true)
+                        audioFile.delete()
+                    }
+                }
+                audioFile != null -> {
+                    val bitrate = formatOption.audioQualityArg?.takeIf { it.isNotBlank() } ?: "320K"
+                    val codec = when (plan.outputExt.lowercase(Locale.ROOT)) {
+                        "mp3" -> "libmp3lame"
+                        "opus" -> "libopus"
+                        else -> "aac"
+                    }
+                    val args = listOf(
+                        "-y", "-i", audioFile.absolutePath, "-vn",
+                        "-c:a", codec, "-b:a", bitrate.lowercase(Locale.ROOT),
+                        finalPayload.absolutePath
+                    )
+                    runFfmpeg(downloadId, args, isCancelled)
+                    runCatching { audioFile.delete() }
+                }
+            }
+
+            if (finalPayload.isFile && finalPayload.length() > 0L) finalPayload else null
+        } catch (t: Throwable) {
+            if (isCancelled() || t is CancellationException || t is InterruptedException) {
+                throw t
+            }
+            // Fallback cleanly to yt-dlp if direct stream URL expired or ffmpeg codec unsupported
+            workDir.listFiles()?.forEach { runCatching { it.delete() } }
+            null
+        }
     }
 
     suspend fun downloadMedia(
@@ -1539,15 +2346,36 @@ class SocialMediaExtractor(private val context: Context) {
         sponsorBlockEnabled: Boolean = false,
         proxyUrl: String? = null,
         cookiesFile: File? = null,
+        proxyConfig: ProxyConfig? = null,
+        expectedTotalBytesHint: Long? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: suspend (progressPct: Float, downloadedBytes: Long, totalBytesHint: Long?, speedBps: Long, etaSeconds: Long?) -> Unit
     ): File = withContext(Dispatchers.IO) {
-        ensureInitialized()
         workDir.mkdirs()
 
         val trimmed = SocialUrlClassifier.normalizeSocialUrl(url)
         val sectionArg = SocialUrlClassifier.buildDownloadSectionArg(taskOptions.clipStart, taskOptions.clipEnd)
         val hasClipTrim = sectionArg != null
+
+        if (!hasClipTrim && !embedSubtitles && !sponsorBlockEnabled) {
+            tryDirectFastDownload(
+                downloadId = downloadId,
+                trimmedUrl = trimmed,
+                formatOption = formatOption,
+                workDir = workDir,
+                speedLimitBytesPerSec = speedLimitBytesPerSec,
+                workerCount = workerCount,
+                proxyUrl = proxyUrl,
+                proxyConfig = proxyConfig,
+                expectedTotalBytesHint = expectedTotalBytesHint,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )?.let { directFile ->
+                return@withContext directFile
+            }
+        }
+
+        ensureInitialized()
         val multiConnEnabled = aria2cReady && workerCount > 1 && !hasClipTrim
 
         fun clearTransientFiles(includeParts: Boolean) {
@@ -1633,17 +2461,11 @@ class SocialMediaExtractor(private val context: Context) {
             val startNow = SystemClock.elapsedRealtime()
             val lastCallbackAt = AtomicLong(startNow)
             val lastTickAt = AtomicLong(startNow)
-            val lastTickPartBytes = AtomicLong(getActivePartBytes(workDir))
+            val lastTickBytes = AtomicLong(getWorkDirBytes(workDir))
             val smoothedSpeedRef = AtomicLong(0L)
-            val activeStreamTotalRef = AtomicLong(0L)
             val lastPctRef = AtomicReference(0f)
             val lastEtaRef = AtomicReference<Long?>(null)
-
-            fun currentTotalHint(): Long? {
-                val activeTotal = activeStreamTotalRef.get()
-                if (activeTotal <= 0L) return null
-                return getCompletedMediaBytes(workDir) + activeTotal
-            }
+            val progressTracker = SocialUrlClassifier.SocialProgressTracker(expectedTotalBytesHint)
 
             activeWithTracking {
                 coroutineScope {
@@ -1654,20 +2476,41 @@ class SocialMediaExtractor(private val context: Context) {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastCallbackAt.get() < 750L) continue
                             val activePartBytes = getActivePartBytes(workDir)
-                            if (activePartBytes <= 0L) continue
+                            val completedDiskBytes = getCompletedMediaBytes(workDir)
+                            val (reportedBytes, totalHint) = progressTracker.sample(
+                                parsedDownloaded = null,
+                                parsedTotal = null,
+                                diskCompleted = completedDiskBytes,
+                                diskActivePart = activePartBytes
+                            )
+                            if (reportedBytes <= 0L) continue
                             val dt = (now - lastTickAt.get()).coerceAtLeast(1L)
-                            val delta = (activePartBytes - lastTickPartBytes.get()).coerceAtLeast(0L)
+                            val delta = (reportedBytes - lastTickBytes.get()).coerceAtLeast(0L)
                             lastTickAt.set(now)
-                            lastTickPartBytes.set(activePartBytes)
+                            lastTickBytes.set(reportedBytes)
                             val rawSample = (delta * 1000L) / dt
                             val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
                             smoothedSpeedRef.set(smoothed)
-                            onProgress(lastPctRef.get(), getWorkDirBytes(workDir), currentTotalHint(), smoothed, lastEtaRef.get())
+                            onProgress(lastPctRef.get(), reportedBytes, totalHint, smoothed, lastEtaRef.get())
                         }
                     }
                     try {
                         YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
                             val rawLine = line.orEmpty().trim()
+                            val lowerLine = rawLine.lowercase(Locale.ROOT)
+                            if (lowerLine.startsWith("[download] destination:")) {
+                                progressTracker.onNewStreamDestination()
+                                return@execute
+                            }
+                            if (lowerLine.startsWith("[merger]") ||
+                                lowerLine.startsWith("[ffmpeg]") ||
+                                lowerLine.startsWith("[extractaudio]") ||
+                                lowerLine.startsWith("[embedthumbnail]") ||
+                                lowerLine.startsWith("[metadata]")
+                            ) {
+                                progressTracker.onPostProcessingStarted()
+                                return@execute
+                            }
                             if (!SocialUrlClassifier.isTransferProgressLine(rawLine)) {
                                 return@execute
                             }
@@ -1676,31 +2519,36 @@ class SocialMediaExtractor(private val context: Context) {
                                 return@execute
                             }
                             val parsedTotal = SocialUrlClassifier.parseTotalBytesFromProgressLine(rawLine)
-                            if (parsedTotal != null && parsedTotal > 0L) {
-                                activeStreamTotalRef.set(parsedTotal)
-                            }
+                            val parsedDownloaded = SocialUrlClassifier.parseDownloadedBytesFromProgressLine(rawLine)
                             val now = SystemClock.elapsedRealtime()
-                            val clampedPct = progress.coerceIn(0f, 100f)
+                            val (reportedBytes, combinedTotalHint) = progressTracker.sample(
+                                parsedDownloaded = parsedDownloaded,
+                                parsedTotal = parsedTotal,
+                                diskCompleted = getCompletedMediaBytes(workDir),
+                                diskActivePart = getActivePartBytes(workDir)
+                            )
+                            val clampedPct = if (combinedTotalHint != null && combinedTotalHint > 0L) {
+                                ((reportedBytes.toFloat() / combinedTotalHint.toFloat()) * 100f).coerceIn(0f, 99f)
+                            } else {
+                                progress.coerceIn(0f, 99f)
+                            }
                             val cleanEta = SocialUrlClassifier.parseEtaSecondsFromProgressLine(rawLine)
                                 ?: etaInSeconds.takeIf { it > 0L }
                             lastPctRef.set(clampedPct)
                             lastEtaRef.set(cleanEta)
                             val dt = now - lastTickAt.get()
                             if (dt >= 500L) {
-                                val totalBytesOnDisk = getWorkDirBytes(workDir)
-                                val activePartBytes = getActivePartBytes(workDir)
                                 val rawSample = parsedLineSpeed ?: run {
-                                    val delta = (activePartBytes - lastTickPartBytes.get()).coerceAtLeast(0L)
+                                    val delta = (reportedBytes - lastTickBytes.get()).coerceAtLeast(0L)
                                     (delta * 1000L) / dt.coerceAtLeast(1L)
                                 }
                                 val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
                                 smoothedSpeedRef.set(smoothed)
                                 lastCallbackAt.set(now)
                                 lastTickAt.set(now)
-                                lastTickPartBytes.set(activePartBytes)
-                                val combinedTotalHint = currentTotalHint()
+                                lastTickBytes.set(reportedBytes)
                                 runBlocking {
-                                    onProgress(clampedPct, totalBytesOnDisk, combinedTotalHint, smoothed, cleanEta)
+                                    onProgress(clampedPct, reportedBytes, combinedTotalHint, smoothed, cleanEta)
                                 }
                             }
                         }
@@ -1712,10 +2560,11 @@ class SocialMediaExtractor(private val context: Context) {
         }
 
         val cachedInfoFile = getFreshInfoCacheFile(trimmed)
+        val attempt1Args = emptyMap<String, String>()
         try {
             if (cachedInfoFile != null) {
                 try {
-                    runAttempt(infoJsonFile = cachedInfoFile)
+                    runAttempt(infoJsonFile = cachedInfoFile, forceIpv4 = true)
                 } catch (cacheErr: Throwable) {
                     if (isCancelled() ||
                         cacheErr is YoutubeDL.CanceledException ||
@@ -1724,15 +2573,32 @@ class SocialMediaExtractor(private val context: Context) {
                     ) {
                         throw cacheErr
                     }
-                    runCatching { cachedInfoFile.delete() }
                     val isAriaErr = cacheErr.message?.lowercase(Locale.ROOT)?.let {
                         it.contains("aria2c") || it.contains("external downloader")
                     } == true
-                    if (isAriaErr) clearTransientFiles(includeParts = false)
-                    runAttempt(includeRemoteComponents = false, useAria2c = multiConnEnabled && !isAriaErr)
+                    if (isAriaErr) {
+                        clearTransientFiles(includeParts = false)
+                        try {
+                            runAttempt(infoJsonFile = cachedInfoFile, forceIpv4 = true, useAria2c = false)
+                            cachedInfoFile.let {}
+                        } catch (plainCacheErr: Throwable) {
+                            if (isCancelled() ||
+                                plainCacheErr is YoutubeDL.CanceledException ||
+                                plainCacheErr is InterruptedException ||
+                                plainCacheErr is CancellationException
+                            ) {
+                                throw plainCacheErr
+                            }
+                            runCatching { cachedInfoFile.delete() }
+                            runAttempt(extraArgs = attempt1Args, forceIpv4 = true, includeRemoteComponents = false, useAria2c = false)
+                        }
+                    } else {
+                        runCatching { cachedInfoFile.delete() }
+                        runAttempt(extraArgs = attempt1Args, forceIpv4 = true, includeRemoteComponents = false, useAria2c = multiConnEnabled)
+                    }
                 }
             } else {
-                runAttempt(includeRemoteComponents = false)
+                runAttempt(extraArgs = attempt1Args, forceIpv4 = true, includeRemoteComponents = false)
             }
         } catch (primaryErr: Throwable) {
             if (isCancelled() ||
@@ -1748,8 +2614,6 @@ class SocialMediaExtractor(private val context: Context) {
             } == true
             if (isAriaErr) {
                 clearTransientFiles(includeParts = false)
-            } else if (activeExecutions.get() == 0) {
-                runCatching { updateExtractors() }
             }
             if (isCancelled()) throw CancellationException("Download paused or canceled")
             try {
@@ -1760,8 +2624,8 @@ class SocialMediaExtractor(private val context: Context) {
                 }
                 runAttempt(
                     extraArgs = args,
-                    forceIpv4 = !isAriaErr,
-                    includeRemoteComponents = true,
+                    forceIpv4 = true,
+                    includeRemoteComponents = false,
                     useAria2c = multiConnEnabled && !isAriaErr
                 )
             } catch (fallbackErr: Throwable) {
@@ -1796,6 +2660,7 @@ class SocialMediaExtractor(private val context: Context) {
                     !it.name.endsWith(".ytdl", true) &&
                     !it.name.endsWith(".temp", true) &&
                     !it.name.endsWith(".aria2", true) &&
+                    !isAuxiliaryArtifact(it.name) &&
                     it.length() > 0L
             }
             ?.maxByOrNull { it.length() }
@@ -1805,6 +2670,9 @@ class SocialMediaExtractor(private val context: Context) {
     }
 
     fun cancelProcess(downloadId: String) {
+        activeFfmpegProcesses.remove(downloadId)?.let { proc ->
+            runCatching { proc.destroyForcibly() }
+        }
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(downloadId)
         }
@@ -1917,11 +2785,21 @@ class SocialMediaExtractor(private val context: Context) {
         }.getOrElse { file.length() }
     }
 
+    private fun isAuxiliaryArtifact(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        return lower.endsWith(".webp") ||
+            lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") ||
+            lower.endsWith(".png") ||
+            lower.endsWith(".vtt") ||
+            lower.endsWith(".srt")
+    }
+
     fun getWorkDirBytes(dir: File): Long {
         val files = dir.listFiles() ?: return 0L
         var total = 0L
         for (f in files) {
-            if (f.isFile) total += actualDiskBytes(f)
+            if (f.isFile && !isAuxiliaryArtifact(f.name)) total += actualDiskBytes(f)
         }
         return total
     }
@@ -1949,7 +2827,8 @@ class SocialMediaExtractor(private val context: Context) {
                 !f.name.contains(".part", true) &&
                 !f.name.endsWith(".aria2", true) &&
                 !f.name.endsWith(".ytdl", true) &&
-                !f.name.contains(".temp", true)
+                !f.name.contains(".temp", true) &&
+                !isAuxiliaryArtifact(f.name)
             ) {
                 total += actualDiskBytes(f)
             }

@@ -2,12 +2,12 @@
 
 Thank you for your interest in contributing to **FetchBird**! Contributions of all kinds — bug fixes, performance improvements, UI refinements, documentation, translations, and tests — are genuinely appreciated.
 
-## Ways to Contribute
+## Architecture Ownership
 
-- **Rust Engine (`rust/crates/*`):** Segmentation logic, HTTP/range edge cases, `reqwest`/`rustls` reliability, retry strategies, storage commit safety, and benchmarks.
-- **Android UI & UX (`android/app/src/main/java/org/fetchbird/android/ui/`):** Jetpack Compose polish, tablet/adaptive layouts, localization, accessibility, and navigation responsiveness.
-- **Media Extraction & Sniffing:** `youtubedl-android` (`yt-dlp`) / FFmpeg format handling, extractor resilience, and `BrowserSnifferScreen` URL classification.
-- **Testing & Benchmarking:** Rust unit/integration tests (`cargo test`), Android unit tests, Macrobenchmark startup/scroll profiles, and device compatibility reports.
+- **Rust Engine (`rust/crates/*`):** Segmentation logic (`fetchbird-core`), `reqwest`/`rustls` HTTP range & proxy client (`fetchbird-net`), staging I/O & SHA-256 verification (`fetchbird-storage`), UniFFI bindings (`fetchbird-ffi`), and transfer benchmarks (`fetchbird-bench`).
+- **Android Engine & Storage (`android/app/src/main/java/org/fetchbird/android/`):** `TransferEngine`, `SocialMediaExtractor` (InnerTube / `yt-dlp` / FFmpeg), Room DAOs (`data/`), SAF commit helpers (`storage/`), and connectivity/proxy handling (`network/`).
+- **Android UI & UX (`android/app/src/main/java/org/fetchbird/android/ui/`):** Jetpack Compose Material 3 screens, adaptive tablet/foldable layouts, localization, accessibility, and navigation performance.
+- **Media Extraction & Sniffing:** Direct InnerTube/`yt-dlp`/FFmpeg format resolution, playlist extraction, and built-in WebView media detection.
 
 ## Getting Started
 
@@ -17,8 +17,9 @@ Thank you for your interest in contributing to **FetchBird**! Contributions of a
    git checkout -b fix/range-resume-timeout
    ```
 3. Set up prerequisites:
-   - **JDK 21** and **Android SDK 35** (`minSdk 29`)
-   - **Rust stable** (required if editing crates under `rust/`)
+   - **JDK 21** and **Android SDK 35** (`minSdk 29`, `targetSdk 35`)
+   - **Rust stable** *(required when editing or testing crates under `rust/`)*
+4. Signing note: `android/keystore.properties` is local-only and gitignored. Without it, release builds sign with the debug keystore automatically.
 
 ## Running Tests Locally
 
@@ -26,7 +27,7 @@ Before opening a Pull Request, run the relevant test suites:
 
 ```bash
 # Rust engine workspace (from rust/)
-cargo test
+cargo test --workspace
 
 # Android JVM unit tests (from android/)
 ./gradlew testDebugUnitTest      # Linux/macOS

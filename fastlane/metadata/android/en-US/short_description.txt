@@ -1,1 +1,1 @@
-Privacy-first multi-connection Android download manager powered by Rust
+Open-source Android download manager with Rust engine, SAF & yt-dlp/FFmpeg

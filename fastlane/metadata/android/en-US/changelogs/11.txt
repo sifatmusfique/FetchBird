@@ -1,0 +1,5 @@
+FetchBird v1.0.0:
+- Added direct YouTube multi-connection streaming with automatic fallbacks for instant transfer startup and full 4K60 downloads
+- Upgraded parallel direct chunks (1 MiB probe -> 4 MiB chunks) with high-water retries and 2.5s sliding-window EMA speed smoothing
+- Enforced monotonic download percentages through local FFmpeg muxing
+- Added 60fps+ format badges, faster playlist extraction, accurate user connection-count enforcement, and completion duration readouts

@@ -7,6 +7,7 @@ import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -29,6 +30,7 @@ import org.fetchbird.android.network.ProxyConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
@@ -44,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
 
 internal data class SocialRawFormat(
@@ -64,6 +67,166 @@ internal data class DirectMediaPlan(
     val audio: SocialRawFormat?,
     val outputExt: String
 )
+
+internal class DirectStreamCheckpoint(
+    val totalSize: Long,
+    val firstChunkSize: Long,
+    val chunkSize: Long,
+    val isSequential: Boolean,
+    val cursors: LongArray
+) {
+    fun chunkStart(index: Int): Long {
+        if (isSequential) return 0L
+        return if (index == 0) 0L else firstChunkSize + ((index - 1).toLong() * chunkSize)
+    }
+
+    fun chunkEnd(index: Int): Long {
+        if (isSequential) return (totalSize - 1L).coerceAtLeast(0L)
+        val rawEnd = if (index == 0) {
+            firstChunkSize - 1L
+        } else {
+            firstChunkSize + (index.toLong() * chunkSize) - 1L
+        }
+        return if (totalSize > 0L) minOf(totalSize - 1L, rawEnd) else rawEnd
+    }
+
+    fun committedBytes(): Long {
+        if (isSequential) {
+            val cur = cursors.firstOrNull()?.coerceAtLeast(0L) ?: 0L
+            return if (totalSize > 0L) cur.coerceAtMost(totalSize) else cur
+        }
+        var sum = 0L
+        for (i in cursors.indices) {
+            val start = chunkStart(i)
+            val end = chunkEnd(i)
+            val cur = cursors[i].coerceIn(start, end + 1L)
+            sum += (cur - start)
+        }
+        return sum
+    }
+
+    fun isComplete(): Boolean {
+        if (totalSize <= 0L) return false
+        return committedBytes() >= totalSize
+    }
+
+    fun incompleteChunkIndices(): List<Int> {
+        val out = ArrayList<Int>(cursors.size)
+        for (i in cursors.indices) {
+            if (cursors[i] <= chunkEnd(i)) out += i
+        }
+        return out
+    }
+
+    fun canResumeWith(file: File, expectedLength: Long?): Boolean {
+        if (!file.isFile) return false
+        if (expectedLength != null && expectedLength > 0L && totalSize > 0L && totalSize != expectedLength) {
+            return false
+        }
+        if (isSequential) {
+            val cur = cursors.firstOrNull() ?: return false
+            return cur >= 0L && file.length() >= cur
+        }
+        if (totalSize <= 0L) return false
+        return file.length() == totalSize
+    }
+
+    fun save(stateFile: File) {
+        stateFile.parentFile?.mkdirs()
+        val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
+        val content = buildString {
+            append("FB1\n")
+            append(totalSize).append('\n')
+            append(firstChunkSize).append('\n')
+            append(chunkSize).append('\n')
+            append(if (isSequential) 1 else 0).append('\n')
+            append(cursors.joinToString(",")).append('\n')
+        }
+        runCatching {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (!tmp.renameTo(stateFile)) {
+                stateFile.writeText(content, Charsets.UTF_8)
+                runCatching { tmp.delete() }
+            }
+        }.onFailure {
+            runCatching { stateFile.writeText(content, Charsets.UTF_8) }
+            runCatching { tmp.delete() }
+        }
+    }
+
+    companion object {
+        const val STATE_SUFFIX = ".fbstate"
+
+        fun stateFileFor(targetFile: File): File =
+            File(targetFile.parentFile, "${targetFile.name}$STATE_SUFFIX")
+
+        fun createParallel(
+            totalSize: Long,
+            firstChunkSize: Long = 1_048_576L,
+            chunkSize: Long = 4_194_304L
+        ): DirectStreamCheckpoint {
+            require(totalSize > 0L) { "totalSize must be positive" }
+            val remaining = (totalSize - firstChunkSize).coerceAtLeast(0L)
+            val extraChunks = if (remaining > 0L) ((remaining + chunkSize - 1L) / chunkSize).toInt() else 0
+            val cursors = LongArray(1 + extraChunks) { idx ->
+                if (idx == 0) 0L else firstChunkSize + ((idx - 1).toLong() * chunkSize)
+            }
+            return DirectStreamCheckpoint(
+                totalSize = totalSize,
+                firstChunkSize = firstChunkSize,
+                chunkSize = chunkSize,
+                isSequential = false,
+                cursors = cursors
+            )
+        }
+
+        fun createSequential(
+            totalSize: Long,
+            initialOffset: Long = 0L
+        ): DirectStreamCheckpoint {
+            val clamped = if (totalSize > 0L) initialOffset.coerceIn(0L, totalSize) else initialOffset.coerceAtLeast(0L)
+            return DirectStreamCheckpoint(
+                totalSize = totalSize,
+                firstChunkSize = 0L,
+                chunkSize = 0L,
+                isSequential = true,
+                cursors = longArrayOf(clamped)
+            )
+        }
+
+        fun load(stateFile: File): DirectStreamCheckpoint? {
+            if (!stateFile.isFile) return null
+            val lines = runCatching { stateFile.readLines(Charsets.UTF_8) }.getOrNull() ?: return null
+            if (lines.size < 6 || lines[0].trim() != "FB1") return null
+            val totalSize = lines[1].trim().toLongOrNull() ?: return null
+            val firstChunkSize = lines[2].trim().toLongOrNull() ?: return null
+            val chunkSize = lines[3].trim().toLongOrNull() ?: return null
+            val isSeq = lines[4].trim() == "1"
+            val rawCursors = lines[5].trim()
+                .split(',')
+                .mapNotNull { it.trim().toLongOrNull() }
+                .toLongArray()
+            if (rawCursors.isEmpty()) return null
+            if (isSeq) {
+                if (rawCursors.size != 1 || totalSize < 0L) return null
+                val clamped = if (totalSize > 0L) rawCursors[0].coerceIn(0L, totalSize) else rawCursors[0].coerceAtLeast(0L)
+                return DirectStreamCheckpoint(totalSize, 0L, 0L, true, longArrayOf(clamped))
+            }
+            if (totalSize <= 0L || firstChunkSize <= 0L || chunkSize <= 0L) return null
+            val remaining = (totalSize - firstChunkSize).coerceAtLeast(0L)
+            val extraChunks = if (remaining > 0L) ((remaining + chunkSize - 1L) / chunkSize).toInt() else 0
+            val expectedCount = 1 + extraChunks
+            if (rawCursors.size != expectedCount) return null
+            val clamped = LongArray(expectedCount) { i ->
+                val start = if (i == 0) 0L else firstChunkSize + ((i - 1).toLong() * chunkSize)
+                val rawEnd = if (i == 0) firstChunkSize - 1L else firstChunkSize + (i.toLong() * chunkSize) - 1L
+                val end = minOf(totalSize - 1L, rawEnd)
+                rawCursors[i].coerceIn(start, end + 1L)
+            }
+            return DirectStreamCheckpoint(totalSize, firstChunkSize, chunkSize, false, clamped)
+        }
+    }
+}
 
 internal data class ExtractedSocialInfo(
     val title: String?,
@@ -1278,6 +1441,7 @@ class SocialMediaExtractor(private val context: Context) {
     private val playlistMemoryCache = ConcurrentHashMap<String, CachedPlaylistEntry>()
     private val extractedInfoMemoryCache = ConcurrentHashMap<String, CachedExtractedInfo>()
     private val activeFfmpegProcesses = ConcurrentHashMap<String, Process>()
+    private val activeDirectConnections = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
     private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     @Volatile
@@ -1936,16 +2100,27 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
+    private fun registerDirectConn(downloadId: String, conn: HttpURLConnection) {
+        activeDirectConnections.computeIfAbsent(downloadId) { ConcurrentHashMap.newKeySet() }.add(conn)
+    }
+
+    private fun unregisterDirectConn(downloadId: String, conn: HttpURLConnection) {
+        activeDirectConnections[downloadId]?.remove(conn)
+    }
+
     private suspend fun downloadDirectStreamToFile(
+        downloadId: String,
         url: String,
         headers: Map<String, String>,
         targetFile: File,
+        stateFile: File,
         knownLength: Long?,
         workerCount: Int,
         speedLimitBytesPerSec: Long,
         proxyConfig: ProxyConfig?,
         isCancelled: () -> Boolean,
-        onDeltaBytes: (Long) -> Unit
+        onDeltaBytes: (Long) -> Unit,
+        onResetBytes: (Long) -> Unit = {}
     ): Long {
         fun openConn(targetUrl: String, rangeHeader: String? = null): HttpURLConnection {
             val conn = (URL(targetUrl).openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
@@ -1992,151 +2167,284 @@ class SocialMediaExtractor(private val context: Context) {
             }
         }
 
-        fun streamBodySequential(conn: HttpURLConnection): Long {
-            var written = 0L
-            conn.inputStream.use { input ->
-                targetFile.outputStream().buffered(65_536).use { out ->
-                    val buf = ByteArray(32_768)
-                    while (true) {
-                        if (isCancelled()) throw CancellationException("Canceled direct stream")
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        written += read
-                        onDeltaBytes(read.toLong())
-                        throttleRead(read)
-                    }
-                    out.flush()
-                }
-            }
-            return written
-        }
-
-        val expectedLen = knownLength?.takeIf { it > 0L }
-        if (conns <= 1 || (expectedLen != null && expectedLen < 1_048_576L)) {
-            val conn = openConn(url)
-            var useConn: HttpURLConnection = conn
-            return try {
-                var code = conn.responseCode
-                if (code == 403) {
-                    conn.disconnect()
-                    val rangeHdr = if (expectedLen != null) "bytes=0-${expectedLen - 1L}" else "bytes=0-"
+        suspend fun streamSequential(
+            firstConn: HttpURLConnection,
+            initialOffset: Long,
+            knownTotal: Long
+        ): Long {
+            var useConn = firstConn
+            var resumeOffset = initialOffset.coerceAtLeast(0L)
+            var resolvedTotal = knownTotal.coerceAtLeast(0L)
+            var currentPos = resumeOffset
+            var lastSaveAt = SystemClock.elapsedRealtime()
+            val ckpt = DirectStreamCheckpoint.createSequential(resolvedTotal, resumeOffset)
+            try {
+                registerDirectConn(downloadId, useConn)
+                var code = useConn.responseCode
+                if (code == 403 && resumeOffset == 0L) {
+                    unregisterDirectConn(downloadId, useConn)
+                    useConn.disconnect()
+                    val rangeHdr = if (resolvedTotal > 0L) "bytes=0-${resolvedTotal - 1L}" else "bytes=0-"
                     useConn = openConn(url, rangeHdr)
+                    registerDirectConn(downloadId, useConn)
                     code = useConn.responseCode
                 }
                 if (code !in 200..299) {
                     throw IllegalStateException("Direct HTTP $code for $url")
                 }
-                streamBodySequential(useConn)
+                val append = code == 206 && resumeOffset > 0L
+                if (resumeOffset > 0L && !append) {
+                    onResetBytes(resumeOffset)
+                    resumeOffset = 0L
+                    currentPos = 0L
+                }
+                val crTotal = useConn.getHeaderField("Content-Range")
+                    ?.substringAfter('/', "")
+                    ?.trim()
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                val cl = useConn.contentLengthLong.takeIf { it > 0L }
+                if (crTotal != null) {
+                    resolvedTotal = crTotal
+                } else if (resolvedTotal <= 0L && cl != null) {
+                    resolvedTotal = if (append) cl + resumeOffset else cl
+                }
+                val activeCkpt = DirectStreamCheckpoint.createSequential(resolvedTotal, currentPos)
+                ckpt.cursors[0] = currentPos
+                RandomAccessFile(targetFile, "rw").use { raf ->
+                    try {
+                        raf.setLength(resumeOffset)
+                        raf.seek(resumeOffset)
+                        useConn.inputStream.use { input ->
+                            val buf = ByteArray(65_536)
+                            while (true) {
+                                if (isCancelled()) throw CancellationException("Canceled direct stream")
+                                val read = try {
+                                    input.read(buf)
+                                } catch (ioe: IOException) {
+                                    if (isCancelled()) throw CancellationException("Canceled direct stream")
+                                    throw ioe
+                                }
+                                if (read <= 0) break
+                                raf.write(buf, 0, read)
+                                currentPos += read
+                                ckpt.cursors[0] = currentPos
+                                activeCkpt.cursors[0] = currentPos
+                                onDeltaBytes(read.toLong())
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastSaveAt >= 1_500L) {
+                                    activeCkpt.save(stateFile)
+                                    lastSaveAt = now
+                                }
+                                throttleRead(read)
+                            }
+                        }
+                    } finally {
+                        runCatching { raf.fd.sync() }
+                        val finalTotal = if (resolvedTotal > 0L) resolvedTotal else currentPos
+                        DirectStreamCheckpoint.createSequential(finalTotal, currentPos).save(stateFile)
+                    }
+                }
+                if (isCancelled()) throw CancellationException("Canceled direct stream")
+                if (resolvedTotal > 0L && currentPos < resolvedTotal) {
+                    throw IllegalStateException("Short sequential read: $currentPos < $resolvedTotal")
+                }
+                return currentPos
             } finally {
+                unregisterDirectConn(downloadId, useConn)
                 runCatching { useConn.disconnect() }
             }
         }
 
-        val firstChunkEnd = ((expectedLen ?: 1_048_576L) - 1L).coerceAtMost(1_048_575L)
-        val firstConn = openConn(url, "bytes=0-$firstChunkEnd")
-        var totalSize = -1L
-        var firstWritten = 0L
-        var fellBackToSequential = false
-        try {
-            val code = firstConn.responseCode
-            if (code == 200) {
-                fellBackToSequential = true
-                return streamBodySequential(firstConn)
-            }
-            if (code != 206) {
-                throw IllegalStateException("Direct ranged HTTP $code for $url")
-            }
-            val cr = firstConn.getHeaderField("Content-Range").orEmpty()
-            totalSize = cr.substringAfter('/', "").trim().toLongOrNull()
-                ?: expectedLen
-                ?: throw IllegalStateException("Missing total size in Content-Range: $cr")
+        val expectedLen = knownLength?.takeIf { it > 0L }
+        val existing = DirectStreamCheckpoint.load(stateFile)?.takeIf { it.canResumeWith(targetFile, expectedLen) }
+        if (existing != null && existing.isComplete()) {
+            return existing.totalSize
+        }
 
-            RandomAccessFile(targetFile, "rw").use { raf ->
-                raf.setLength(totalSize)
-                raf.seek(0L)
-                firstConn.inputStream.use { input ->
-                    val buf = ByteArray(65_536)
-                    while (true) {
-                        if (isCancelled()) throw CancellationException("Canceled direct chunk")
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        raf.write(buf, 0, read)
-                        firstWritten += read
-                        onDeltaBytes(read.toLong())
-                        throttleRead(read)
+        val forceSequential = existing?.isSequential == true ||
+            (existing == null && (conns <= 1 || (expectedLen != null && expectedLen < 1_048_576L)))
+        if (forceSequential) {
+            val resumeOffset = existing?.cursors?.firstOrNull()?.coerceAtLeast(0L) ?: 0L
+            val knownSeqTotal = existing?.totalSize?.takeIf { it > 0L } ?: expectedLen ?: 0L
+            val rangeHdr = if (resumeOffset > 0L) "bytes=$resumeOffset-" else null
+            return streamSequential(openConn(url, rangeHdr), resumeOffset, knownSeqTotal)
+        }
+
+        val checkpoint: DirectStreamCheckpoint
+        val totalSize: Long
+        if (existing != null) {
+            checkpoint = existing
+            totalSize = existing.totalSize
+        } else {
+            val firstChunkSize = 1_048_576L
+            val chunkSize = 4_194_304L
+            val firstChunkEnd = ((expectedLen ?: firstChunkSize) - 1L).coerceAtMost(firstChunkSize - 1L)
+            val firstConn = openConn(url, "bytes=0-$firstChunkEnd")
+            registerDirectConn(downloadId, firstConn)
+            var probeCloseHandled = false
+            try {
+                val code = firstConn.responseCode
+                if (code == 200) {
+                    probeCloseHandled = true
+                    return streamSequential(firstConn, 0L, expectedLen ?: 0L)
+                }
+                if (code != 206) {
+                    throw IllegalStateException("Direct ranged HTTP $code for $url")
+                }
+                val cr = firstConn.getHeaderField("Content-Range").orEmpty()
+                totalSize = cr.substringAfter('/', "").trim().toLongOrNull()
+                    ?: expectedLen
+                    ?: throw IllegalStateException("Missing total size in Content-Range: $cr")
+
+                checkpoint = DirectStreamCheckpoint.createParallel(totalSize, firstChunkSize, chunkSize)
+                var firstWritten = 0L
+                var lastFirstSaveAt = SystemClock.elapsedRealtime()
+                RandomAccessFile(targetFile, "rw").use { raf ->
+                    try {
+                        raf.setLength(totalSize)
+                        checkpoint.save(stateFile)
+                        raf.seek(0L)
+                        firstConn.inputStream.use { input ->
+                            val buf = ByteArray(65_536)
+                            while (true) {
+                                if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                val read = try {
+                                    input.read(buf)
+                                } catch (ioe: IOException) {
+                                    if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                    throw ioe
+                                }
+                                if (read <= 0) break
+                                raf.write(buf, 0, read)
+                                firstWritten += read
+                                checkpoint.cursors[0] = firstWritten
+                                onDeltaBytes(read.toLong())
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastFirstSaveAt >= 1_000L) {
+                                    checkpoint.save(stateFile)
+                                    lastFirstSaveAt = now
+                                }
+                                throttleRead(read)
+                            }
+                        }
+                    } finally {
+                        runCatching { raf.fd.sync() }
+                        checkpoint.save(stateFile)
                     }
                 }
+            } finally {
+                if (!probeCloseHandled) {
+                    unregisterDirectConn(downloadId, firstConn)
+                    runCatching { firstConn.disconnect() }
+                }
             }
-        } finally {
-            firstConn.disconnect()
-            if (!fellBackToSequential && isCancelled()) {
-                runCatching { targetFile.delete() }
-            }
+            if (isCancelled()) throw CancellationException("Canceled direct chunk")
         }
 
-        if (firstWritten >= totalSize) {
-            return firstWritten
-        }
+        val pendingChunks = checkpoint.incompleteChunkIndices()
+        if (pendingChunks.isNotEmpty()) {
+            val liveCursors = AtomicLongArray(checkpoint.cursors.size).apply {
+                for (i in checkpoint.cursors.indices) set(i, checkpoint.cursors[i])
+            }
+            val stateLock = Any()
+            val lastSavedAt = AtomicLong(SystemClock.elapsedRealtime())
+            fun persistCheckpoint(force: Boolean) {
+                val now = SystemClock.elapsedRealtime()
+                synchronized(stateLock) {
+                    if (!force && (now - lastSavedAt.get()) < 1_500L) return
+                    val snap = LongArray(liveCursors.length()) { liveCursors.get(it) }
+                    DirectStreamCheckpoint(
+                        totalSize = totalSize,
+                        firstChunkSize = checkpoint.firstChunkSize,
+                        chunkSize = checkpoint.chunkSize,
+                        isSequential = false,
+                        cursors = snap
+                    ).save(stateFile)
+                    lastSavedAt.set(now)
+                }
+            }
 
-        val chunkSize = 4_194_304L // 4 MiB work-stealing chunks
-        val nextOffset = AtomicLong(firstWritten)
-        coroutineScope {
-            val workers = minOf(conns, (((totalSize - firstWritten) + chunkSize - 1L) / chunkSize).toInt().coerceAtLeast(1))
-            val jobs = List(workers) {
-                async(Dispatchers.IO) {
-                    RandomAccessFile(targetFile, "rw").use { raf ->
-                        val buf = ByteArray(65_536)
-                        while (isActive && !isCancelled()) {
-                            val start = nextOffset.getAndAdd(chunkSize)
-                            if (start >= totalSize) break
-                            val end = minOf(totalSize - 1L, start + chunkSize - 1L)
-                            var highWater = start
-                            var attempt = 0
-                            while (true) {
-                                val chunkConn = openConn(url, "bytes=$highWater-$end")
-                                try {
-                                    val code = chunkConn.responseCode
-                                    if (code != 206 && code != 200) {
-                                        throw IllegalStateException("Chunk HTTP $code at bytes=$highWater-$end")
-                                    }
-                                    var pos = highWater
-                                    chunkConn.inputStream.use { input ->
-                                        while (true) {
-                                            if (isCancelled()) throw CancellationException("Canceled direct chunk")
-                                            val read = input.read(buf)
-                                            if (read <= 0) break
-                                            raf.seek(pos)
-                                            raf.write(buf, 0, read)
-                                            pos += read
-                                            if (pos > highWater) {
-                                                val fresh = pos - highWater
-                                                highWater = pos
-                                                onDeltaBytes(fresh)
+            val nextTaskPos = AtomicInteger(0)
+            coroutineScope {
+                val workers = minOf(conns, pendingChunks.size.coerceAtLeast(1))
+                val jobs = List(workers) {
+                    async(Dispatchers.IO) {
+                        RandomAccessFile(targetFile, "rw").use { raf ->
+                            val buf = ByteArray(65_536)
+                            try {
+                                while (isActive && !isCancelled()) {
+                                    val taskIdx = nextTaskPos.getAndIncrement()
+                                    if (taskIdx >= pendingChunks.size) break
+                                    val chunkIdx = pendingChunks[taskIdx]
+                                    val end = checkpoint.chunkEnd(chunkIdx)
+                                    var highWater = liveCursors.get(chunkIdx)
+                                    if (highWater > end) continue
+                                    var attempt = 0
+                                    while (true) {
+                                        val chunkConn = openConn(url, "bytes=$highWater-$end")
+                                        registerDirectConn(downloadId, chunkConn)
+                                        try {
+                                            val code = chunkConn.responseCode
+                                            if (code != 206 && code != 200) {
+                                                throw IllegalStateException("Chunk HTTP $code at bytes=$highWater-$end")
                                             }
-                                            throttleRead(read)
+                                            var pos = highWater
+                                            chunkConn.inputStream.use { input ->
+                                                while (true) {
+                                                    if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                                    val read = try {
+                                                        input.read(buf)
+                                                    } catch (ioe: IOException) {
+                                                        if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                                        throw ioe
+                                                    }
+                                                    if (read <= 0) break
+                                                    raf.seek(pos)
+                                                    raf.write(buf, 0, read)
+                                                    pos += read
+                                                    if (pos > highWater) {
+                                                        val fresh = pos - highWater
+                                                        highWater = pos
+                                                        liveCursors.set(chunkIdx, highWater)
+                                                        onDeltaBytes(fresh)
+                                                        persistCheckpoint(force = false)
+                                                    }
+                                                    throttleRead(read)
+                                                }
+                                            }
+                                            if (highWater <= end) {
+                                                throw IllegalStateException("Short chunk read: $highWater <= $end")
+                                            }
+                                            break
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Throwable) {
+                                            if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                            if (attempt >= 2) throw e
+                                            attempt++
+                                            delay(250L * attempt)
+                                        } finally {
+                                            unregisterDirectConn(downloadId, chunkConn)
+                                            runCatching { chunkConn.disconnect() }
                                         }
                                     }
-                                    if (highWater <= end) {
-                                        throw IllegalStateException("Short chunk read: $highWater <= $end")
-                                    }
-                                    break
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Throwable) {
-                                    if (attempt >= 2 || isCancelled()) throw e
-                                    attempt++
-                                    delay(250L * attempt)
-                                } finally {
-                                    chunkConn.disconnect()
                                 }
+                            } finally {
+                                runCatching { raf.fd.sync() }
+                                persistCheckpoint(force = true)
                             }
                         }
                     }
                 }
+                try {
+                    jobs.awaitAll()
+                } finally {
+                    persistCheckpoint(force = true)
+                }
             }
-            jobs.awaitAll()
         }
+        if (isCancelled()) throw CancellationException("Canceled direct stream")
         return totalSize
     }
 
@@ -2154,183 +2462,229 @@ class SocialMediaExtractor(private val context: Context) {
         onProgress: suspend (progressPct: Float, downloadedBytes: Long, totalBytesHint: Long?, speedBps: Long, etaSeconds: Long?) -> Unit
     ): File? {
         val cacheKey = "$trimmedUrl|${proxyUrl.orEmpty()}"
-        var info: ExtractedSocialInfo? = extractedInfoMemoryCache[cacheKey]?.let { entry ->
-            if ((System.currentTimeMillis() - entry.cachedAtMs) in 0L..INFO_CACHE_TTL_MS) entry.info else null
-        }
-        if (info == null) {
-            info = getFreshInfoCacheFile(trimmedUrl)?.let { cachedFile ->
-                runCatching { SocialUrlClassifier.parseYtDlpInfoJson(cachedFile.readText()) }.getOrNull()
-            }
-        }
-        if (info == null && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
-            info = tryFastYouTubeExtract(trimmedUrl, proxyConfig)?.also { fresh ->
-                extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fresh, System.currentTimeMillis())
-            }
-        }
-        val resolvedInfo = info ?: return null
-        val plan = SocialUrlClassifier.selectDirectStreams(resolvedInfo.formats, formatOption) ?: return null
 
-        val knownVideoBytes = plan.video?.fileSizeBytes?.takeIf { it > 0L }
-        val knownAudioBytes = plan.audio?.fileSizeBytes?.takeIf { it > 0L }
-        val exactCombinedTotal = when {
-            plan.video != null && plan.audio != null ->
-                if (knownVideoBytes != null && knownAudioBytes != null) knownVideoBytes + knownAudioBytes else expectedTotalBytesHint
-            plan.video != null -> knownVideoBytes ?: expectedTotalBytesHint
-            else -> knownAudioBytes ?: expectedTotalBytesHint
-        }?.takeIf { it > 0L }
-
-        val transferred = AtomicLong(0L)
-        val needsFfmpeg = (plan.video != null && plan.audio != null) ||
-            (plan.video == null && plan.audio != null && !plan.outputExt.equals(plan.audio.ext, true))
-        val startNow = SystemClock.elapsedRealtime()
-        val speedWindow = ArrayDeque<Pair<Long, Long>>().apply { addLast(startNow to 0L) }
-        val smoothedSpeed = AtomicLong(0L)
-        val maxPct = AtomicReference(0f)
-
-        val videoFile = plan.video?.let { File(workDir, "direct_video.${it.ext}") }
-        val audioFile = plan.audio?.let { File(workDir, "direct_audio.${it.ext}") }
-        val finalPayload = File(workDir, "payload.${plan.outputExt}")
-
-        return try {
-            coroutineScope {
-                val ticker = launch(Dispatchers.IO) {
-                    while (isActive && !isCancelled()) {
-                        delay(350L)
-                        if (isCancelled()) break
-                        val now = SystemClock.elapsedRealtime()
-                        val currentBytes = transferred.get()
-                        speedWindow.addLast(now to currentBytes)
-                        while (speedWindow.size > 2 && (now - speedWindow.first.first) > 2_500L) {
-                            speedWindow.removeFirst()
-                        }
-                        val smooth = SocialUrlClassifier.computeWindowSpeedBps(speedWindow.toList(), smoothedSpeed.get())
-                        smoothedSpeed.set(smooth)
-                        val total = exactCombinedTotal?.coerceAtLeast(currentBytes)
-                        val pctRaw = if (total != null && total > 0L) {
-                            ((currentBytes.toFloat() / total.toFloat()) * 100f).coerceIn(0f, 99f)
-                        } else {
-                            0f
-                        }
-                        val monoPct = maxOf(maxPct.get(), pctRaw).also { maxPct.set(it) }
-                        val clampedBytes = if (total != null && total > 0L) {
-                            maxOf(currentBytes, ((monoPct / 100f) * total).toLong()).coerceAtMost((total * 99L) / 100L)
-                        } else {
-                            currentBytes
-                        }
-                        val eta = if (total != null && smooth > 0L) ((total - clampedBytes).coerceAtLeast(0L) / smooth) else null
-                        onProgress(monoPct, clampedBytes, total, smooth, eta)
-                    }
-                }
-
-                try {
-                    val splitWorkers = if (plan.video != null && plan.audio != null) {
-                        maxOf(1, (workerCount.coerceIn(1, 16) * 3) / 4) to maxOf(1, workerCount.coerceIn(1, 16) / 4)
-                    } else {
-                        workerCount.coerceIn(1, 16) to workerCount.coerceIn(1, 16)
-                    }
-                    val jobs = mutableListOf<kotlinx.coroutines.Deferred<Long>>()
-                    if (plan.video != null && videoFile != null && !plan.video.directUrl.isNullOrBlank()) {
-                        jobs += async(Dispatchers.IO) {
-                            downloadDirectStreamToFile(
-                                url = plan.video.directUrl,
-                                headers = plan.video.httpHeaders,
-                                targetFile = videoFile,
-                                knownLength = plan.video.fileSizeBytes,
-                                workerCount = splitWorkers.first,
-                                speedLimitBytesPerSec = speedLimitBytesPerSec,
-                                proxyConfig = proxyConfig,
-                                isCancelled = isCancelled,
-                                onDeltaBytes = { transferred.addAndGet(it) }
-                            )
-                        }
-                    }
-                    if (plan.audio != null && audioFile != null && !plan.audio.directUrl.isNullOrBlank()) {
-                        jobs += async(Dispatchers.IO) {
-                            downloadDirectStreamToFile(
-                                url = plan.audio.directUrl,
-                                headers = plan.audio.httpHeaders,
-                                targetFile = audioFile,
-                                knownLength = plan.audio.fileSizeBytes,
-                                workerCount = splitWorkers.second,
-                                speedLimitBytesPerSec = speedLimitBytesPerSec,
-                                proxyConfig = proxyConfig,
-                                isCancelled = isCancelled,
-                                onDeltaBytes = { transferred.addAndGet(it) }
-                            )
-                        }
-                    }
-                    jobs.awaitAll()
-                } finally {
-                    ticker.cancel()
-                }
-            }
-
+        for (refreshPass in 0..1) {
             if (isCancelled()) throw CancellationException("Direct fast download canceled")
 
-            val doneTotal = transferred.get().takeIf { it > 0L } ?: exactCombinedTotal
-            if (doneTotal != null && doneTotal > 0L) {
-                onProgress(99f, (doneTotal * 99L) / 100L, doneTotal, 0L, 0L)
+            var info: ExtractedSocialInfo? = if (refreshPass == 0) {
+                extractedInfoMemoryCache[cacheKey]?.let { entry ->
+                    if ((System.currentTimeMillis() - entry.cachedAtMs) in 0L..INFO_CACHE_TTL_MS) entry.info else null
+                } ?: getFreshInfoCacheFile(trimmedUrl)?.let { cachedFile ->
+                    runCatching { SocialUrlClassifier.parseYtDlpInfoJson(cachedFile.readText()) }.getOrNull()
+                }
+            } else {
+                null
+            }
+            val usedCachedInfo = (info != null)
+            if (info == null && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
+                info = tryFastYouTubeExtract(trimmedUrl, proxyConfig)?.also { fresh ->
+                    extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fresh, System.currentTimeMillis())
+                }
+            }
+            val resolvedInfo = info ?: return null
+            val plan = SocialUrlClassifier.selectDirectStreams(resolvedInfo.formats, formatOption) ?: return null
+
+            val knownVideoBytes = plan.video?.fileSizeBytes?.takeIf { it > 0L }
+            val knownAudioBytes = plan.audio?.fileSizeBytes?.takeIf { it > 0L }
+            val exactCombinedTotal = when {
+                plan.video != null && plan.audio != null ->
+                    if (knownVideoBytes != null && knownAudioBytes != null) knownVideoBytes + knownAudioBytes else expectedTotalBytesHint
+                plan.video != null -> knownVideoBytes ?: expectedTotalBytesHint
+                else -> knownAudioBytes ?: expectedTotalBytesHint
+            }?.takeIf { it > 0L }
+
+            val needsFfmpeg = (plan.video != null && plan.audio != null) ||
+                (plan.video == null && plan.audio != null && !plan.outputExt.equals(plan.audio.ext, true))
+            val videoFile = plan.video?.let { File(workDir, "direct_video.${it.ext}") }
+            val audioFile = plan.audio?.let { File(workDir, "direct_audio.${it.ext}") }
+            val videoStateFile = videoFile?.let { DirectStreamCheckpoint.stateFileFor(it) }
+            val audioStateFile = audioFile?.let { DirectStreamCheckpoint.stateFileFor(it) }
+            val finalPayload = File(workDir, "payload.${plan.outputExt}")
+
+            val existingVideoBytes = if (plan.video != null && videoFile != null && videoStateFile != null) {
+                DirectStreamCheckpoint.load(videoStateFile)
+                    ?.takeIf { it.canResumeWith(videoFile, plan.video.fileSizeBytes) }
+                    ?.committedBytes() ?: 0L
+            } else 0L
+            val existingAudioBytes = if (plan.audio != null && audioFile != null && audioStateFile != null) {
+                DirectStreamCheckpoint.load(audioStateFile)
+                    ?.takeIf { it.canResumeWith(audioFile, plan.audio.fileSizeBytes) }
+                    ?.committedBytes() ?: 0L
+            } else 0L
+            val initialTransferred = existingVideoBytes + existingAudioBytes
+
+            val transferred = AtomicLong(initialTransferred)
+            val startNow = SystemClock.elapsedRealtime()
+            val speedWindow = ArrayDeque<Pair<Long, Long>>().apply { addLast(startNow to initialTransferred) }
+            val smoothedSpeed = AtomicLong(0L)
+            val initialTotal = exactCombinedTotal?.coerceAtLeast(initialTransferred)
+            val initialPct = if (initialTotal != null && initialTotal > 0L && initialTransferred > 0L) {
+                ((initialTransferred.toFloat() / initialTotal.toFloat()) * 100f).coerceIn(0f, 99f)
+            } else {
+                0f
+            }
+            val maxPct = AtomicReference(initialPct)
+            if (initialTransferred > 0L) {
+                val clampedInit = initialTotal?.let { initialTransferred.coerceAtMost((it * 99L) / 100L) } ?: initialTransferred
+                onProgress(initialPct, clampedInit, initialTotal, 0L, null)
             }
 
-            when {
-                videoFile != null && audioFile != null -> {
-                    val aacCompatible = videoFile.extension.equals("mp4", true) &&
-                        (audioFile.extension.equals("m4a", true) || audioFile.extension.equals("mp4", true))
-                    val args = if (aacCompatible) {
-                        listOf(
-                            "-y", "-i", videoFile.absolutePath, "-i", audioFile.absolutePath,
-                            "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart",
-                            finalPayload.absolutePath
-                        )
-                    } else {
-                        listOf(
-                            "-y", "-i", videoFile.absolutePath, "-i", audioFile.absolutePath,
-                            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                            finalPayload.absolutePath
-                        )
+            try {
+                coroutineScope {
+                    val ticker = launch(Dispatchers.IO) {
+                        while (isActive && !isCancelled()) {
+                            delay(350L)
+                            if (isCancelled()) break
+                            val now = SystemClock.elapsedRealtime()
+                            val currentBytes = transferred.get()
+                            speedWindow.addLast(now to currentBytes)
+                            while (speedWindow.size > 2 && (now - speedWindow.first.first) > 2_500L) {
+                                speedWindow.removeFirst()
+                            }
+                            val smooth = SocialUrlClassifier.computeWindowSpeedBps(speedWindow.toList(), smoothedSpeed.get())
+                            smoothedSpeed.set(smooth)
+                            val total = exactCombinedTotal?.coerceAtLeast(currentBytes)
+                            val pctRaw = if (total != null && total > 0L) {
+                                ((currentBytes.toFloat() / total.toFloat()) * 100f).coerceIn(0f, 99f)
+                            } else {
+                                0f
+                            }
+                            val monoPct = maxOf(maxPct.get(), pctRaw).also { maxPct.set(it) }
+                            val clampedBytes = if (total != null && total > 0L) {
+                                maxOf(currentBytes, ((monoPct / 100f) * total).toLong()).coerceAtMost((total * 99L) / 100L)
+                            } else {
+                                currentBytes
+                            }
+                            val eta = if (total != null && smooth > 0L) ((total - clampedBytes).coerceAtLeast(0L) / smooth) else null
+                            onProgress(monoPct, clampedBytes, total, smooth, eta)
+                        }
                     }
-                    runFfmpeg(downloadId, args, isCancelled)
-                    runCatching { videoFile.delete() }
-                    runCatching { audioFile.delete() }
-                }
-                videoFile != null -> {
-                    if (!videoFile.renameTo(finalPayload)) {
-                        videoFile.copyTo(finalPayload, overwrite = true)
-                        videoFile.delete()
-                    }
-                }
-                audioFile != null && !needsFfmpeg -> {
-                    if (!audioFile.renameTo(finalPayload)) {
-                        audioFile.copyTo(finalPayload, overwrite = true)
-                        audioFile.delete()
-                    }
-                }
-                audioFile != null -> {
-                    val bitrate = formatOption.audioQualityArg?.takeIf { it.isNotBlank() } ?: "320K"
-                    val codec = when (plan.outputExt.lowercase(Locale.ROOT)) {
-                        "mp3" -> "libmp3lame"
-                        "opus" -> "libopus"
-                        else -> "aac"
-                    }
-                    val args = listOf(
-                        "-y", "-i", audioFile.absolutePath, "-vn",
-                        "-c:a", codec, "-b:a", bitrate.lowercase(Locale.ROOT),
-                        finalPayload.absolutePath
-                    )
-                    runFfmpeg(downloadId, args, isCancelled)
-                    runCatching { audioFile.delete() }
-                }
-            }
 
-            if (finalPayload.isFile && finalPayload.length() > 0L) finalPayload else null
-        } catch (t: Throwable) {
-            if (isCancelled() || t is CancellationException || t is InterruptedException) {
-                throw t
+                    try {
+                        val splitWorkers = if (plan.video != null && plan.audio != null) {
+                            maxOf(1, (workerCount.coerceIn(1, 16) * 3) / 4) to maxOf(1, workerCount.coerceIn(1, 16) / 4)
+                        } else {
+                            workerCount.coerceIn(1, 16) to workerCount.coerceIn(1, 16)
+                        }
+                        val jobs = mutableListOf<kotlinx.coroutines.Deferred<Long>>()
+                        if (plan.video != null && videoFile != null && videoStateFile != null && !plan.video.directUrl.isNullOrBlank()) {
+                            jobs += async(Dispatchers.IO) {
+                                downloadDirectStreamToFile(
+                                    downloadId = downloadId,
+                                    url = plan.video.directUrl,
+                                    headers = plan.video.httpHeaders,
+                                    targetFile = videoFile,
+                                    stateFile = videoStateFile,
+                                    knownLength = plan.video.fileSizeBytes,
+                                    workerCount = splitWorkers.first,
+                                    speedLimitBytesPerSec = speedLimitBytesPerSec,
+                                    proxyConfig = proxyConfig,
+                                    isCancelled = isCancelled,
+                                    onDeltaBytes = { transferred.addAndGet(it) },
+                                    onResetBytes = { drop -> transferred.updateAndGet { cur -> (cur - drop).coerceAtLeast(0L) } }
+                                )
+                            }
+                        }
+                        if (plan.audio != null && audioFile != null && audioStateFile != null && !plan.audio.directUrl.isNullOrBlank()) {
+                            jobs += async(Dispatchers.IO) {
+                                downloadDirectStreamToFile(
+                                    downloadId = downloadId,
+                                    url = plan.audio.directUrl,
+                                    headers = plan.audio.httpHeaders,
+                                    targetFile = audioFile,
+                                    stateFile = audioStateFile,
+                                    knownLength = plan.audio.fileSizeBytes,
+                                    workerCount = splitWorkers.second,
+                                    speedLimitBytesPerSec = speedLimitBytesPerSec,
+                                    proxyConfig = proxyConfig,
+                                    isCancelled = isCancelled,
+                                    onDeltaBytes = { transferred.addAndGet(it) },
+                                    onResetBytes = { drop -> transferred.updateAndGet { cur -> (cur - drop).coerceAtLeast(0L) } }
+                                )
+                            }
+                        }
+                        jobs.awaitAll()
+                    } finally {
+                        ticker.cancel()
+                    }
+                }
+
+                if (isCancelled()) throw CancellationException("Direct fast download canceled")
+
+                val doneTotal = transferred.get().takeIf { it > 0L } ?: exactCombinedTotal
+                if (doneTotal != null && doneTotal > 0L) {
+                    onProgress(99f, (doneTotal * 99L) / 100L, doneTotal, 0L, 0L)
+                }
+
+                when {
+                    videoFile != null && audioFile != null -> {
+                        val aacCompatible = videoFile.extension.equals("mp4", true) &&
+                            (audioFile.extension.equals("m4a", true) || audioFile.extension.equals("mp4", true))
+                        val args = if (aacCompatible) {
+                            listOf(
+                                "-y", "-i", videoFile.absolutePath, "-i", audioFile.absolutePath,
+                                "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart",
+                                finalPayload.absolutePath
+                            )
+                        } else {
+                            listOf(
+                                "-y", "-i", videoFile.absolutePath, "-i", audioFile.absolutePath,
+                                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                                finalPayload.absolutePath
+                            )
+                        }
+                        runFfmpeg(downloadId, args, isCancelled)
+                        runCatching { videoFile.delete() }
+                        runCatching { audioFile.delete() }
+                    }
+                    videoFile != null -> {
+                        if (!videoFile.renameTo(finalPayload)) {
+                            videoFile.copyTo(finalPayload, overwrite = true)
+                            videoFile.delete()
+                        }
+                    }
+                    audioFile != null && !needsFfmpeg -> {
+                        if (!audioFile.renameTo(finalPayload)) {
+                            audioFile.copyTo(finalPayload, overwrite = true)
+                            audioFile.delete()
+                        }
+                    }
+                    audioFile != null -> {
+                        val bitrate = formatOption.audioQualityArg?.takeIf { it.isNotBlank() } ?: "320K"
+                        val codec = when (plan.outputExt.lowercase(Locale.ROOT)) {
+                            "mp3" -> "libmp3lame"
+                            "opus" -> "libopus"
+                            else -> "aac"
+                        }
+                        val args = listOf(
+                            "-y", "-i", audioFile.absolutePath, "-vn",
+                            "-c:a", codec, "-b:a", bitrate.lowercase(Locale.ROOT),
+                            finalPayload.absolutePath
+                        )
+                        runFfmpeg(downloadId, args, isCancelled)
+                        runCatching { audioFile.delete() }
+                    }
+                }
+
+                videoStateFile?.let { runCatching { it.delete() } }
+                audioStateFile?.let { runCatching { it.delete() } }
+                return if (finalPayload.isFile && finalPayload.length() > 0L) finalPayload else null
+            } catch (t: Throwable) {
+                if (isCancelled() || t is CancellationException || t is InterruptedException) {
+                    throw t
+                }
+                if (refreshPass == 0 && usedCachedInfo && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
+                    // Preserve partial files and .fbstate checkpoints while refreshing expired CDN URLs
+                    extractedInfoMemoryCache.remove(cacheKey)
+                    runCatching { infoCacheFile(trimmedUrl).delete() }
+                    continue
+                }
+                // Fallback cleanly to yt-dlp if direct stream extraction/muxing fails permanently
+                workDir.listFiles()?.forEach { runCatching { it.delete() } }
+                return null
             }
-            // Fallback cleanly to yt-dlp if direct stream URL expired or ffmpeg codec unsupported
-            workDir.listFiles()?.forEach { runCatching { it.delete() } }
-            null
         }
+        return null
     }
 
     suspend fun downloadMedia(
@@ -2673,6 +3027,11 @@ class SocialMediaExtractor(private val context: Context) {
         activeFfmpegProcesses.remove(downloadId)?.let { proc ->
             runCatching { proc.destroyForcibly() }
         }
+        activeDirectConnections.remove(downloadId)?.toList()?.takeIf { it.isNotEmpty() }?.let { conns ->
+            CoroutineScope(Dispatchers.IO).launch {
+                conns.forEach { runCatching { it.disconnect() } }
+            }
+        }
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(downloadId)
         }
@@ -2792,14 +3151,30 @@ class SocialMediaExtractor(private val context: Context) {
             lower.endsWith(".jpeg") ||
             lower.endsWith(".png") ||
             lower.endsWith(".vtt") ||
-            lower.endsWith(".srt")
+            lower.endsWith(".srt") ||
+            lower.endsWith(DirectStreamCheckpoint.STATE_SUFFIX) ||
+            lower.endsWith("${DirectStreamCheckpoint.STATE_SUFFIX}.tmp")
     }
 
     fun getWorkDirBytes(dir: File): Long {
         val files = dir.listFiles() ?: return 0L
         var total = 0L
+        val coveredTargets = HashSet<String>()
         for (f in files) {
-            if (f.isFile && !isAuxiliaryArtifact(f.name)) total += actualDiskBytes(f)
+            if (f.isFile && f.name.endsWith(DirectStreamCheckpoint.STATE_SUFFIX, ignoreCase = true)) {
+                val targetName = f.name.dropLast(DirectStreamCheckpoint.STATE_SUFFIX.length)
+                val targetFile = File(dir, targetName)
+                val ckpt = DirectStreamCheckpoint.load(f)
+                if (ckpt != null && ckpt.canResumeWith(targetFile, null)) {
+                    total += ckpt.committedBytes()
+                    coveredTargets.add(targetFile.absolutePath)
+                }
+            }
+        }
+        for (f in files) {
+            if (f.isFile && !isAuxiliaryArtifact(f.name) && f.absolutePath !in coveredTargets) {
+                total += actualDiskBytes(f)
+            }
         }
         return total
     }

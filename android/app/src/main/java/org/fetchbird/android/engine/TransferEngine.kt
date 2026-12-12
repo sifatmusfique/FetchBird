@@ -1852,7 +1852,10 @@ class TransferEngine(
             val rawStream = resp.stream ?: throw IllegalStateException("Empty stream")
 
             BufferedInputStream(rawStream, 256 * 1024).use { stream ->
-                FileOutputStream(stagingFile, append).use { fos ->
+                val startPos = if (append) existingOffset else 0L
+                RandomAccessFile(stagingFile, "rw").use { raf ->
+                    raf.setLength(startPos)
+                    raf.seek(startPos)
                     val buffer = ByteArray(256 * 1024)
                     var lastUiUpdate = System.currentTimeMillis()
                     var bytesSinceUi = 0L
@@ -1868,7 +1871,7 @@ class TransferEngine(
                             if (cancelFlag.get()) -1 else throw ioe
                         }
                         if (read == -1) break
-                        fos.write(buffer, 0, read)
+                        raf.write(buffer, 0, read)
                         cursor += read
                         bytesSinceUi += read
 
@@ -1899,8 +1902,7 @@ class TransferEngine(
                         }
                         applyRateLimitIfConfigured(read) { cancelFlag.get() }
                     }
-                    fos.flush()
-                    runCatching { fos.fd.sync() }
+                    runCatching { raf.fd.sync() }
                 }
             }
         } finally {
@@ -1955,7 +1957,12 @@ class TransferEngine(
         val stagingFile = File(stagingDir, updatedEntity.stagingKey)
         var peak = 0L
         var resolvedTotal = expectedSize
-        var maxFraction = 0f
+        val initialDiskBytes = socialExtractor.getWorkDirBytes(workDir)
+        var maxFraction = if (initialDiskBytes > 0L && expectedSize != null && expectedSize > 0L) {
+            (initialDiskBytes.toFloat() / expectedSize.toFloat()).coerceIn(0f, 0.99f)
+        } else {
+            0f
+        }
         val history = ArrayDeque<Long>(60)
         val currentSettings = settings.state.value
 
@@ -2018,7 +2025,12 @@ class TransferEngine(
             if (cancelFlag.get()) {
                 withContext(NonCancellable) {
                     val partialBytes = socialExtractor.getWorkDirBytes(workDir)
-                    downloadDao.updateProgress(updatedEntity.id, partialBytes, resolvedTotal ?: expectedSize)
+                    val preservedBytes = if (partialBytes > 0L) {
+                        partialBytes
+                    } else {
+                        downloadDao.getById(updatedEntity.id)?.downloadedBytes ?: updatedEntity.downloadedBytes
+                    }
+                    downloadDao.updateProgress(updatedEntity.id, preservedBytes, resolvedTotal ?: expectedSize)
                     downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
                 }
                 return
@@ -2028,6 +2040,13 @@ class TransferEngine(
 
         if (cancelFlag.get()) {
             withContext(NonCancellable) {
+                val partialBytes = socialExtractor.getWorkDirBytes(workDir)
+                val preservedBytes = if (partialBytes > 0L) {
+                    partialBytes
+                } else {
+                    downloadDao.getById(updatedEntity.id)?.downloadedBytes ?: updatedEntity.downloadedBytes
+                }
+                downloadDao.updateProgress(updatedEntity.id, preservedBytes, resolvedTotal ?: expectedSize)
                 downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
             }
             return

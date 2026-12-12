@@ -1,12 +1,17 @@
 package org.fetchbird.android
 
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.engine.DirectStreamCheckpoint
 import org.fetchbird.android.engine.SocialRawFormat
 import org.fetchbird.android.engine.SocialUrlClassifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
 
 class SocialMediaExtractorTest {
 
@@ -364,5 +369,83 @@ class SocialMediaExtractorTest {
             3_100L to 5_000_000L
         )
         assertEquals(0L, SocialUrlClassifier.computeWindowSpeedBps(stalledSamples, previousSmoothed = 2_000_000L))
+    }
+
+    @Test
+    fun `DirectStreamCheckpoint parallel roundtrip and resume validation work accurately`() {
+        val tempDir = Files.createTempDirectory("fb_ckpt_par").toFile()
+        try {
+            val totalSize = 10_000_000L
+            val target = File(tempDir, "direct_video.mp4")
+            RandomAccessFile(target, "rw").use { it.setLength(totalSize) }
+            val stateFile = DirectStreamCheckpoint.stateFileFor(target)
+
+            val ckpt = DirectStreamCheckpoint.createParallel(
+                totalSize = totalSize,
+                firstChunkSize = 1_048_576L,
+                chunkSize = 4_194_304L
+            )
+            // Chunk layout: [0..1_048_575], [1_048_576..5_242_879], [5_242_880..9_437_183], [9_437_184..9_999_999]
+            assertEquals(4, ckpt.cursors.size)
+            assertEquals(0L, ckpt.committedBytes())
+            assertFalse(ckpt.isComplete())
+
+            // Complete chunk 0 and partially write chunks 1 & 2
+            ckpt.cursors[0] = 1_048_576L
+            ckpt.cursors[1] = 2_048_576L // +1,000,000 into chunk 1
+            ckpt.cursors[2] = 6_242_880L // +1,000,000 into chunk 2
+            ckpt.save(stateFile)
+
+            val loaded = DirectStreamCheckpoint.load(stateFile)
+            assertNotNull(loaded)
+            loaded!!
+            assertEquals(3_048_576L, loaded.committedBytes())
+            assertEquals(listOf(1, 2, 3), loaded.incompleteChunkIndices())
+            assertFalse(loaded.isComplete())
+            assertTrue(loaded.canResumeWith(target, totalSize))
+            assertTrue(loaded.canResumeWith(target, null))
+            assertFalse(loaded.canResumeWith(target, totalSize + 1024L))
+
+            val truncated = File(tempDir, "truncated.mp4").apply { writeBytes(ByteArray(128)) }
+            assertFalse(loaded.canResumeWith(truncated, totalSize))
+
+            // Complete remaining chunks
+            loaded.cursors[1] = loaded.chunkEnd(1) + 1L
+            loaded.cursors[2] = loaded.chunkEnd(2) + 1L
+            loaded.cursors[3] = loaded.chunkEnd(3) + 1L
+            assertEquals(totalSize, loaded.committedBytes())
+            assertTrue(loaded.incompleteChunkIndices().isEmpty())
+            assertTrue(loaded.isComplete())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `DirectStreamCheckpoint sequential roundtrip and canResumeWith validate cleanly`() {
+        val tempDir = Files.createTempDirectory("fb_ckpt_seq").toFile()
+        try {
+            val totalSize = 512_000L
+            val target = File(tempDir, "direct_audio.m4a")
+            target.writeBytes(ByteArray(200_000))
+            val stateFile = DirectStreamCheckpoint.stateFileFor(target)
+
+            val seq = DirectStreamCheckpoint.createSequential(totalSize = totalSize, initialOffset = 200_000L)
+            seq.save(stateFile)
+
+            val loaded = DirectStreamCheckpoint.load(stateFile)
+            assertNotNull(loaded)
+            loaded!!
+            assertTrue(loaded.isSequential)
+            assertEquals(200_000L, loaded.committedBytes())
+            assertFalse(loaded.isComplete())
+            assertTrue(loaded.canResumeWith(target, totalSize))
+            assertFalse(loaded.canResumeWith(target, 600_000L))
+
+            target.writeBytes(ByteArray(100_000))
+            assertFalse(loaded.canResumeWith(target, totalSize))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

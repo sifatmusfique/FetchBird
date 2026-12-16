@@ -1,6 +1,7 @@
 package org.fetchbird.android
 
 import org.fetchbird.android.data.local.SegmentEntity
+import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.engine.TransferResumePlanner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -184,5 +185,40 @@ class TransferResumeLogicTest {
                 fallbackEtaSec = 42L
             )
         )
+    }
+
+    @Test
+    fun `isCancelableStatus and isClearableHistoryStatus partition active and terminal states accurately`() {
+        val expectedCancelable = setOf(
+            DownloadStatus.RUNNING,
+            DownloadStatus.PROBING,
+            DownloadStatus.QUEUED,
+            DownloadStatus.PAUSED,
+            DownloadStatus.RETRY_WAIT,
+            DownloadStatus.VERIFYING,
+            DownloadStatus.COMMITTING
+        )
+        val expectedClearable = setOf(
+            DownloadStatus.COMPLETED,
+            DownloadStatus.FAILED,
+            DownloadStatus.CANCELED
+        )
+
+        for (status in DownloadStatus.entries) {
+            assertEquals(
+                "Unexpected cancelable state for $status",
+                status in expectedCancelable,
+                TransferResumePlanner.isCancelableStatus(status)
+            )
+            assertEquals(
+                "Unexpected clearable history state for $status",
+                status in expectedClearable,
+                TransferResumePlanner.isClearableHistoryStatus(status)
+            )
+            assertFalse(
+                "No status should be both cancelable and clearable: $status",
+                TransferResumePlanner.isCancelableStatus(status) && TransferResumePlanner.isClearableHistoryStatus(status)
+            )
+        }
     }
 }

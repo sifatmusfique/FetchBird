@@ -1107,6 +1107,87 @@ class TransferEngine(
         }
     }
 
+    fun cancelAllActive(deletePartial: Boolean = true) {
+        val trackedIds = (cancelFlags.keys + activeJobs.keys).distinct()
+        trackedIds.forEach { id ->
+            cancelFlags[id]?.set(true)
+            abortActiveConnections(id)
+            sequentialQueueIds.remove(id)
+            manualStartIds.remove(id)
+            socialExtractor.cancelProcess(id)
+            torrentEngine.cancelProcess(id)
+            DownloadJobScheduler.cancelDownloadJob(context, id)
+            activeJobs[id]?.cancel()
+            activeJobs.remove(id)
+        }
+        scope.launch {
+            val targets = downloadDao.getAllDownloadsOnce()
+                .filter { TransferResumePlanner.isCancelableStatus(it.statusOrDefault()) }
+            if (targets.isEmpty()) return@launch
+            targets.forEach { item ->
+                val id = item.id
+                cancelFlags[id]?.set(true)
+                abortActiveConnections(id)
+                sequentialQueueIds.remove(id)
+                manualStartIds.remove(id)
+                socialExtractor.cancelProcess(id)
+                torrentEngine.cancelProcess(id)
+                DownloadJobScheduler.cancelDownloadJob(context, id)
+                activeJobs[id]?.cancel()
+                activeJobs.remove(id)
+                downloadDao.updateState(id, DownloadStatus.CANCELED.name)
+                retainedPeakSpeeds.remove(id)
+                clearLiveTelemetry(id)
+                if (deletePartial) {
+                    deleteDownloadArtifacts(item, deleteFile = false)
+                    segmentDao.deleteForDownload(id)
+                }
+            }
+            if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
+                peakAggregateSpeed.value = 0L
+            }
+            logEvent(
+                downloadId = "system",
+                taskLabel = "queue",
+                level = EventLevel.WARN,
+                domain = "Rust Engine",
+                eventType = "QUEUE_CANCELED_ALL",
+                message = "Canceled ${targets.size} active, queued, or paused downloads (deletePartial=$deletePartial)."
+            )
+            FetchBirdWidgetProvider.requestUpdate(context, force = true)
+            FetchBirdTileService.requestListeningState(context)
+        }
+    }
+
+    fun clearHistory() {
+        scope.launch {
+            val historyItems = downloadDao.getAllDownloadsOnce()
+                .filter { TransferResumePlanner.isClearableHistoryStatus(it.statusOrDefault()) }
+            if (historyItems.isEmpty()) return@launch
+            historyItems.forEach { item ->
+                retainedPeakSpeeds.remove(item.id)
+                if (item.statusOrDefault() != DownloadStatus.COMPLETED) {
+                    deleteDownloadArtifacts(item, deleteFile = false)
+                    segmentDao.deleteForDownload(item.id)
+                }
+            }
+            downloadDao.clearHistory()
+            if (liveTelemetry.value.isEmpty() && downloadDao.getInFlightOrQueued().isEmpty()) {
+                peakAggregateSpeed.value = 0L
+            }
+            logEvent(
+                downloadId = "system",
+                taskLabel = "history",
+                level = EventLevel.INFO,
+                domain = "Rust Engine",
+                eventType = "HISTORY_CLEARED",
+                message = "Cleared ${historyItems.size} history entries (saved files kept)."
+            )
+            FetchBirdWidgetProvider.requestUpdate(context, force = true)
+            FetchBirdTileService.requestListeningState(context)
+        }
+    }
+
     fun updateUrlAndResume(downloadId: String, newUrl: String) {
         scope.launch {
             refreshDownloadUrl(downloadId, newUrl)
@@ -3226,5 +3307,37 @@ internal object TransferResumePlanner {
             !preallocateDiskSpace -> stagingLength
             else -> 0L
         }
+    }
+
+    fun isCancelableStatus(status: DownloadStatus): Boolean = when (status) {
+        DownloadStatus.RUNNING,
+        DownloadStatus.PROBING,
+        DownloadStatus.QUEUED,
+        DownloadStatus.PAUSED,
+        DownloadStatus.RETRY_WAIT,
+        DownloadStatus.VERIFYING,
+        DownloadStatus.COMMITTING -> true
+        DownloadStatus.DRAFT,
+        DownloadStatus.PAUSING,
+        DownloadStatus.CONFLICT,
+        DownloadStatus.COMPLETED,
+        DownloadStatus.FAILED,
+        DownloadStatus.CANCELED -> false
+    }
+
+    fun isClearableHistoryStatus(status: DownloadStatus): Boolean = when (status) {
+        DownloadStatus.COMPLETED,
+        DownloadStatus.FAILED,
+        DownloadStatus.CANCELED -> true
+        DownloadStatus.DRAFT,
+        DownloadStatus.PROBING,
+        DownloadStatus.QUEUED,
+        DownloadStatus.RUNNING,
+        DownloadStatus.PAUSING,
+        DownloadStatus.PAUSED,
+        DownloadStatus.RETRY_WAIT,
+        DownloadStatus.VERIFYING,
+        DownloadStatus.COMMITTING,
+        DownloadStatus.CONFLICT -> false
     }
 }

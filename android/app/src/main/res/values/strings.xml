@@ -144,6 +144,14 @@
     <string name="dialog_clear_completed_title">Clear completed entries?</string>
     <string name="dialog_clear_completed_msg">Remove %1$d completed or canceled entries from FetchBird? Saved files on your device storage are kept.</string>
     <string name="action_clear_completed">Clear completed</string>
+    <string name="action_cancel_all">Cancel all</string>
+    <string name="action_cancel_all_count">Cancel all (%1$d)</string>
+    <string name="action_clear_history">Clear history</string>
+    <string name="action_clear_history_count">Clear history (%1$d)</string>
+    <string name="dialog_cancel_all_title">Cancel all downloads?</string>
+    <string name="dialog_cancel_all_msg">Cancel %1$d active, queued, or paused downloads and remove temporary partial data?</string>
+    <string name="dialog_clear_history_title">Clear download history?</string>
+    <string name="dialog_clear_history_msg">Remove %1$d completed, failed, or canceled entries from FetchBird? Saved files on your device storage are kept.</string>
 
     <!-- Activity History Screen -->
     <string name="activity_segment_history">Download history</string>

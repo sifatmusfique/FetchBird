@@ -11,6 +11,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -69,6 +70,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -96,6 +98,7 @@ import org.fetchbird.android.R
 import org.fetchbird.android.domain.model.DownloadItem
 import org.fetchbird.android.domain.model.DownloadStatus
 import org.fetchbird.android.domain.util.FormatUtils
+import org.fetchbird.android.engine.TransferResumePlanner
 import org.fetchbird.android.network.NetworkStatus
 import org.fetchbird.android.storage.ArchiveInspector
 import org.fetchbird.android.ui.components.ArchiveInspectorDialog
@@ -160,7 +163,9 @@ fun DownloadsHomeScreen(
     onAddClick: () -> Unit,
     onBatchImportClick: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
-    onBatchDelete: (List<String>) -> Unit = { ids -> ids.forEach(onDelete) }
+    onBatchDelete: (List<String>) -> Unit = { ids -> ids.forEach(onDelete) },
+    onCancelAll: () -> Unit = {},
+    onClearHistory: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -173,6 +178,8 @@ fun DownloadsHomeScreen(
     var pendingInspectItem by remember { mutableStateOf<DownloadItem?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showCancelAllConfirm by remember { mutableStateOf(false) }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
 
     val overviewStats = remember(downloads) {
         var activeCount = 0
@@ -265,6 +272,12 @@ fun DownloadsHomeScreen(
     val isSelectionMode = selectedIds.isNotEmpty()
     val visibleIds = remember(filtered) { filtered.map { it.id }.toSet() }
     val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
+    val cancelableCount = remember(downloads) {
+        downloads.count { TransferResumePlanner.isCancelableStatus(it.status) }
+    }
+    val historyCount = remember(downloads) {
+        downloads.count { TransferResumePlanner.isClearableHistoryStatus(it.status) }
+    }
 
     LaunchedEffect(downloads) {
         if (selectedIds.isNotEmpty()) {
@@ -299,6 +312,34 @@ fun DownloadsHomeScreen(
                 showBatchDeleteConfirm = false
             },
             onDismiss = { showBatchDeleteConfirm = false }
+        )
+    }
+
+    if (showCancelAllConfirm && cancelableCount > 0) {
+        ConfirmationDialog(
+            title = stringResource(R.string.dialog_cancel_all_title),
+            message = stringResource(R.string.dialog_cancel_all_msg, cancelableCount),
+            confirmLabel = stringResource(R.string.action_cancel_all),
+            isDestructive = true,
+            onConfirm = {
+                onCancelAll()
+                showCancelAllConfirm = false
+            },
+            onDismiss = { showCancelAllConfirm = false }
+        )
+    }
+
+    if (showClearHistoryConfirm && historyCount > 0) {
+        ConfirmationDialog(
+            title = stringResource(R.string.dialog_clear_history_title),
+            message = stringResource(R.string.dialog_clear_history_msg, historyCount),
+            confirmLabel = stringResource(R.string.action_clear_history),
+            isDestructive = true,
+            onConfirm = {
+                onClearHistory()
+                showClearHistoryConfirm = false
+            },
+            onDismiss = { showClearHistoryConfirm = false }
         )
     }
 
@@ -429,6 +470,94 @@ fun DownloadsHomeScreen(
                 selected = selectedFilter,
                 onSelect = { selectedFilter = it }
             )
+
+            // Bulk Actions Row
+            if (downloads.isNotEmpty() && !isSelectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(FetchBirdSpacing.Sm)
+                ) {
+                    OutlinedButton(
+                        onClick = { showCancelAllConfirm = true },
+                        enabled = cancelableCount > 0,
+                        shape = FetchBirdShapes.Button,
+                        border = BorderStroke(
+                            1.dp,
+                            if (cancelableCount > 0) {
+                                FetchbirdTokens.StatusError.copy(alpha = 0.55f)
+                            } else {
+                                FetchbirdTokens.OutlineVariant.copy(alpha = 0.45f)
+                            }
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = FetchbirdTokens.StatusError,
+                            disabledContentColor = FetchbirdTokens.Outline
+                        ),
+                        contentPadding = PaddingValues(horizontal = FetchBirdSpacing.Md, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (cancelableCount > 0) {
+                                stringResource(R.string.action_cancel_all_count, cancelableCount)
+                            } else {
+                                stringResource(R.string.action_cancel_all)
+                            },
+                            style = FetchbirdType.Supporting,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showClearHistoryConfirm = true },
+                        enabled = historyCount > 0,
+                        shape = FetchBirdShapes.Button,
+                        border = BorderStroke(
+                            1.dp,
+                            if (historyCount > 0) {
+                                FetchbirdTokens.OutlineVariant
+                            } else {
+                                FetchbirdTokens.OutlineVariant.copy(alpha = 0.45f)
+                            }
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = FetchbirdTokens.OnSurfaceVariant,
+                            disabledContentColor = FetchbirdTokens.Outline
+                        ),
+                        contentPadding = PaddingValues(horizontal = FetchBirdSpacing.Md, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (historyCount > 0) {
+                                stringResource(R.string.action_clear_history_count, historyCount)
+                            } else {
+                                stringResource(R.string.action_clear_history)
+                            },
+                            style = FetchbirdType.Supporting,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         LazyColumn(

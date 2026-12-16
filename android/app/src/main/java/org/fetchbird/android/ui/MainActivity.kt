@@ -905,7 +905,9 @@ private fun MainTabsLayer(
                                 },
                                 onBatchImportClick = { navController.navigate(FetchbirdRoutes.BATCH_IMPORT) },
                                 listState = downloadsListState,
-                                onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) }
+                                onBatchDelete = { ids -> app.transferEngine.deleteDownloads(ids, deleteFile = true) },
+                                onCancelAll = { app.transferEngine.cancelAllActive(deletePartial = true) },
+                                onClearHistory = { app.transferEngine.clearHistory() }
                             )
                         }
                     }

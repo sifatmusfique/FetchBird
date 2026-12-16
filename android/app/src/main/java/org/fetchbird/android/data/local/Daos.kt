@@ -51,6 +51,9 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE state = 'COMPLETED' OR state = 'CANCELED'")
     suspend fun clearCompletedAndCanceled()
 
+    @Query("DELETE FROM downloads WHERE state IN ('COMPLETED', 'FAILED', 'CANCELED')")
+    suspend fun clearHistory()
+
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: String)
 }

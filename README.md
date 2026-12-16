@@ -40,8 +40,8 @@ sha256sum -c SHA256SUMS.txt
 ```
 
 ```text
-5320af6519e610e20ca6e45d357138f416f982c442f1a1683cab95dab144899c  FetchBird-v1.0.0-arm64-v8a.apk
-95b3f171a7822c2ea37b0bc69fb95fa2f4dee6c85c2c7ea66a2aafdf2f720607  FetchBird-v1.0.0-x86_64.apk
+8ca0ec9ee468e0701c02fa3221d23a23a521dc6cf663dafaa0751eeb9b86361f  FetchBird-v1.0.0-arm64-v8a.apk
+99ccd2292ef2ed47113a5d572b16bfab6e5e4a77dc74778ce69ab5fb49fde338  FetchBird-v1.0.0-x86_64.apk
 ```
 
 ---

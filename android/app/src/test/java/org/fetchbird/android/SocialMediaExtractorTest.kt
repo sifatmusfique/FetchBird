@@ -448,4 +448,37 @@ class SocialMediaExtractorTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `validates direct chunk status codes rate limit backoff and youtube aria2c guard`() {
+        assertTrue(SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(401))
+        assertTrue(SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(403))
+        assertTrue(SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(410))
+        assertFalse(SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(206))
+        assertFalse(SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(429))
+        assertFalse(SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(500))
+
+        assertTrue(SocialUrlClassifier.isDirectChunkRateLimitCode(429))
+        assertTrue(SocialUrlClassifier.isDirectChunkRateLimitCode(503))
+        assertFalse(SocialUrlClassifier.isDirectChunkRateLimitCode(403))
+        assertFalse(SocialUrlClassifier.isDirectChunkRateLimitCode(200))
+
+        assertTrue(SocialUrlClassifier.isValidDirectChunkResponseCode(206, 1_048_576L, 5_242_879L, 10_000_000L))
+        assertTrue(SocialUrlClassifier.isValidDirectChunkResponseCode(200, 0L, 9_999_999L, 10_000_000L))
+        assertFalse(SocialUrlClassifier.isValidDirectChunkResponseCode(200, 1_048_576L, 5_242_879L, 10_000_000L))
+        assertFalse(SocialUrlClassifier.isValidDirectChunkResponseCode(200, 0L, 1_048_575L, 10_000_000L))
+        assertFalse(SocialUrlClassifier.isValidDirectChunkResponseCode(403, 1_048_576L, 5_242_879L, 10_000_000L))
+
+        assertFalse(SocialUrlClassifier.shouldUseAria2cForFallback(aria2cReady = true, workerCount = 16, hasClipTrim = false, url = "https://youtu.be/m4RzzpXAJwY"))
+        assertFalse(SocialUrlClassifier.shouldUseAria2cForFallback(aria2cReady = true, workerCount = 16, hasClipTrim = false, url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"))
+        assertTrue(SocialUrlClassifier.shouldUseAria2cForFallback(aria2cReady = true, workerCount = 8, hasClipTrim = false, url = "https://www.instagram.com/reel/ABC123/"))
+        assertFalse(SocialUrlClassifier.shouldUseAria2cForFallback(aria2cReady = true, workerCount = 8, hasClipTrim = true, url = "https://www.instagram.com/reel/ABC123/"))
+        assertFalse(SocialUrlClassifier.shouldUseAria2cForFallback(aria2cReady = true, workerCount = 1, hasClipTrim = false, url = "https://www.instagram.com/reel/ABC123/"))
+
+        assertEquals(8, SocialUrlClassifier.computeDirectRateLimitWorkerCap(16))
+        assertEquals(4, SocialUrlClassifier.computeDirectRateLimitWorkerCap(8))
+        assertEquals(2, SocialUrlClassifier.computeDirectRateLimitWorkerCap(4))
+        assertEquals(1, SocialUrlClassifier.computeDirectRateLimitWorkerCap(2))
+        assertEquals(1, SocialUrlClassifier.computeDirectRateLimitWorkerCap(1))
+    }
 }

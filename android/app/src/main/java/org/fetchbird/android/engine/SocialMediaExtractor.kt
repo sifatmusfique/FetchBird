@@ -1047,6 +1047,35 @@ object SocialUrlClassifier {
         return DirectMediaPlan(video = bestVideo, audio = bestAudio, outputExt = "mp4")
     }
 
+    internal fun isDirectChunkAuthOrExpiryCode(code: Int): Boolean =
+        code == 401 || code == 403 || code == 410
+
+    internal fun isDirectChunkRateLimitCode(code: Int): Boolean =
+        code == 429 || code == 503
+
+    internal fun isValidDirectChunkResponseCode(
+        code: Int,
+        rangeStart: Long,
+        rangeEnd: Long,
+        totalSize: Long
+    ): Boolean {
+        if (code == 206) return true
+        if (code == 200) {
+            return rangeStart == 0L && totalSize > 0L && rangeEnd >= totalSize - 1L
+        }
+        return false
+    }
+
+    internal fun shouldUseAria2cForFallback(
+        aria2cReady: Boolean,
+        workerCount: Int,
+        hasClipTrim: Boolean,
+        url: String
+    ): Boolean = aria2cReady && workerCount > 1 && !hasClipTrim && !isYouTubeUrl(url)
+
+    internal fun computeDirectRateLimitWorkerCap(currentCap: Int): Int =
+        (currentCap / 2).coerceAtLeast(1)
+
     internal fun parseEtaSecondsFromProgressLine(line: String): Long? {
         val trimmed = line.trimStart()
         return when {
@@ -1444,6 +1473,11 @@ class SocialMediaExtractor(private val context: Context) {
     private val activeDirectConnections = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
     private val prefs by lazy { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
+    private class DirectStreamHttpException(
+        val statusCode: Int,
+        message: String
+    ) : IllegalStateException(message)
+
     @Volatile
     private var cachedVisitorData: String? = null
 
@@ -1594,11 +1628,12 @@ class SocialMediaExtractor(private val context: Context) {
         return parsed
     }
 
-    private fun getOrFetchVisitorData(proxyConfig: ProxyConfig?): String? {
-        val existing = cachedVisitorData
-        if (!existing.isNullOrBlank() && (System.currentTimeMillis() - visitorDataFetchedAtMs) in 0L..(30L * 60_000L)) {
-            return existing
+    private fun getOrFetchVisitorData(proxyConfig: ProxyConfig?, forceFresh: Boolean = false): String? {
+        if (forceFresh) {
+            cachedVisitorData = null
+            visitorDataFetchedAtMs = 0L
         }
+        val fallbackExisting = if (forceFresh) null else cachedVisitorData
         val conn = (URL("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
             .openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -1624,7 +1659,7 @@ class SocialMediaExtractor(private val context: Context) {
                 })
             }
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return existing
+            if (conn.responseCode !in 200..299) return fallbackExisting
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val fresh = JSONObject(body).optJSONObject("responseContext")?.optString("visitorData", "")?.trim()
             if (!fresh.isNullOrBlank()) {
@@ -1632,10 +1667,10 @@ class SocialMediaExtractor(private val context: Context) {
                 visitorDataFetchedAtMs = System.currentTimeMillis()
                 fresh
             } else {
-                existing
+                fallbackExisting
             }
         } catch (_: Throwable) {
-            existing
+            fallbackExisting
         } finally {
             conn.disconnect()
         }
@@ -1689,35 +1724,42 @@ class SocialMediaExtractor(private val context: Context) {
         }
     }
 
-    private fun tryFastYouTubeExtract(trimmed: String, proxyConfig: ProxyConfig?): ExtractedSocialInfo? {
+    private fun tryFastYouTubeExtract(
+        trimmed: String,
+        proxyConfig: ProxyConfig?,
+        forceFreshVisitorData: Boolean = false,
+        skipVisionOs: Boolean = false
+    ): ExtractedSocialInfo? {
         val videoId = SocialUrlClassifier.extractYouTubeVideoId(trimmed) ?: return null
-        val visitorData = getOrFetchVisitorData(proxyConfig)
+        val visitorData = getOrFetchVisitorData(proxyConfig, forceFresh = forceFreshVisitorData)
 
-        val visionOsUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-        val visionOsClient = JSONObject().apply {
-            put("hl", "en")
-            put("gl", "US")
-            put("clientName", "VISIONOS")
-            put("clientVersion", "1.02")
-            put("deviceMake", "Apple")
-            put("deviceModel", "RealityDevice17,1")
-            put("osName", "visionOS")
-            put("osVersion", "26.5.23O471")
-            put("userAgent", visionOsUa)
-            if (!visitorData.isNullOrBlank()) {
-                put("visitorData", visitorData)
+        if (!skipVisionOs) {
+            val visionOsUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+            val visionOsClient = JSONObject().apply {
+                put("hl", "en")
+                put("gl", "US")
+                put("clientName", "VISIONOS")
+                put("clientVersion", "1.02")
+                put("deviceMake", "Apple")
+                put("deviceModel", "RealityDevice17,1")
+                put("osName", "visionOS")
+                put("osVersion", "26.5.23O471")
+                put("userAgent", visionOsUa)
+                if (!visitorData.isNullOrBlank()) {
+                    put("visitorData", visitorData)
+                }
             }
+            fetchInnerTubePlayerJson(
+                videoId = videoId,
+                clientObj = visionOsClient,
+                userAgent = visionOsUa,
+                clientNameHeader = "101",
+                clientVersionHeader = "1.02",
+                proxyConfig = proxyConfig,
+                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                visitorData = visitorData
+            )?.let { return it }
         }
-        fetchInnerTubePlayerJson(
-            videoId = videoId,
-            clientObj = visionOsClient,
-            userAgent = visionOsUa,
-            clientNameHeader = "101",
-            clientVersionHeader = "1.02",
-            proxyConfig = proxyConfig,
-            endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-            visitorData = visitorData
-        )?.let { return it }
 
         val androidClient = JSONObject().apply {
             put("hl", "en")
@@ -2190,7 +2232,7 @@ class SocialMediaExtractor(private val context: Context) {
                     code = useConn.responseCode
                 }
                 if (code !in 200..299) {
-                    throw IllegalStateException("Direct HTTP $code for $url")
+                    throw DirectStreamHttpException(code, "Direct HTTP $code for $url")
                 }
                 val append = code == 206 && resumeOffset > 0L
                 if (resumeOffset > 0L && !append) {
@@ -2290,7 +2332,7 @@ class SocialMediaExtractor(private val context: Context) {
                     return streamSequential(firstConn, 0L, expectedLen ?: 0L)
                 }
                 if (code != 206) {
-                    throw IllegalStateException("Direct ranged HTTP $code for $url")
+                    throw DirectStreamHttpException(code, "Direct ranged HTTP $code for $url")
                 }
                 val cr = firstConn.getHeaderField("Content-Range").orEmpty()
                 totalSize = cr.substringAfter('/', "").trim().toLongOrNull()
@@ -2366,14 +2408,25 @@ class SocialMediaExtractor(private val context: Context) {
             }
 
             val nextTaskPos = AtomicInteger(0)
+            val workers = minOf(conns, pendingChunks.size.coerceAtLeast(1))
+            val streamAborted = AtomicBoolean(false)
+            val streamConns = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+            val activeWorkerLimit = AtomicInteger(workers.coerceAtLeast(1))
+            val activeWorkersRunning = AtomicInteger(0)
+            val rateLimitedUntilMs = AtomicLong(0L)
+
+            fun abortStreamConns() {
+                streamAborted.set(true)
+                streamConns.toList().forEach { runCatching { it.disconnect() } }
+            }
+
             coroutineScope {
-                val workers = minOf(conns, pendingChunks.size.coerceAtLeast(1))
                 val jobs = List(workers) {
                     async(Dispatchers.IO) {
                         RandomAccessFile(targetFile, "rw").use { raf ->
                             val buf = ByteArray(65_536)
                             try {
-                                while (isActive && !isCancelled()) {
+                                while (isActive && !isCancelled() && !streamAborted.get()) {
                                     val taskIdx = nextTaskPos.getAndIncrement()
                                     if (taskIdx >= pendingChunks.size) break
                                     val chunkIdx = pendingChunks[taskIdx]
@@ -2381,28 +2434,52 @@ class SocialMediaExtractor(private val context: Context) {
                                     var highWater = liveCursors.get(chunkIdx)
                                     if (highWater > end) continue
                                     var attempt = 0
-                                    while (true) {
+                                    while (isActive && !isCancelled() && !streamAborted.get()) {
+                                        val nowMs = SystemClock.elapsedRealtime()
+                                        val limitUntil = rateLimitedUntilMs.get()
+                                        if (nowMs < limitUntil) {
+                                            delay((limitUntil - nowMs).coerceAtMost(5_000L))
+                                            continue
+                                        }
+                                        val curRunning = activeWorkersRunning.get()
+                                        if (curRunning >= activeWorkerLimit.get() ||
+                                            !activeWorkersRunning.compareAndSet(curRunning, curRunning + 1)
+                                        ) {
+                                            delay(40L)
+                                            continue
+                                        }
+
+                                        var retryDelayMs = 0L
+                                        var completedChunk = false
                                         val chunkConn = openConn(url, "bytes=$highWater-$end")
+                                        streamConns.add(chunkConn)
                                         registerDirectConn(downloadId, chunkConn)
                                         try {
                                             val code = chunkConn.responseCode
-                                            if (code != 206 && code != 200) {
-                                                throw IllegalStateException("Chunk HTTP $code at bytes=$highWater-$end")
+                                            if (!SocialUrlClassifier.isValidDirectChunkResponseCode(code, highWater, end, totalSize)) {
+                                                throw DirectStreamHttpException(code, "Chunk HTTP $code at bytes=$highWater-$end")
                                             }
                                             var pos = highWater
                                             chunkConn.inputStream.use { input ->
                                                 while (true) {
-                                                    if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                                    if (isCancelled() || streamAborted.get()) {
+                                                        throw CancellationException("Canceled direct chunk")
+                                                    }
                                                     val read = try {
                                                         input.read(buf)
                                                     } catch (ioe: IOException) {
-                                                        if (isCancelled()) throw CancellationException("Canceled direct chunk")
+                                                        if (isCancelled() || streamAborted.get()) {
+                                                            throw CancellationException("Canceled direct chunk")
+                                                        }
                                                         throw ioe
                                                     }
                                                     if (read <= 0) break
+                                                    val remaining = (end - pos + 1L)
+                                                    if (remaining <= 0L) break
+                                                    val toWrite = minOf(read.toLong(), remaining).toInt()
                                                     raf.seek(pos)
-                                                    raf.write(buf, 0, read)
-                                                    pos += read
+                                                    raf.write(buf, 0, toWrite)
+                                                    pos += toWrite
                                                     if (pos > highWater) {
                                                         val fresh = pos - highWater
                                                         highWater = pos
@@ -2410,24 +2487,62 @@ class SocialMediaExtractor(private val context: Context) {
                                                         onDeltaBytes(fresh)
                                                         persistCheckpoint(force = false)
                                                     }
-                                                    throttleRead(read)
+                                                    throttleRead(toWrite)
+                                                    if (pos > end) break
                                                 }
                                             }
                                             if (highWater <= end) {
                                                 throw IllegalStateException("Short chunk read: $highWater <= $end")
                                             }
-                                            break
+                                            completedChunk = true
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Throwable) {
-                                            if (isCancelled()) throw CancellationException("Canceled direct chunk")
-                                            if (attempt >= 2) throw e
-                                            attempt++
-                                            delay(250L * attempt)
+                                            if (isCancelled() || streamAborted.get()) {
+                                                throw CancellationException("Canceled direct chunk")
+                                            }
+                                            when {
+                                                e is DirectStreamHttpException &&
+                                                    SocialUrlClassifier.isDirectChunkAuthOrExpiryCode(e.statusCode) -> {
+                                                    if (attempt >= 1) {
+                                                        abortStreamConns()
+                                                        throw e
+                                                    }
+                                                    attempt++
+                                                    retryDelayMs = 150L
+                                                }
+                                                e is DirectStreamHttpException &&
+                                                    SocialUrlClassifier.isDirectChunkRateLimitCode(e.statusCode) -> {
+                                                    activeWorkerLimit.updateAndGet { cur ->
+                                                        SocialUrlClassifier.computeDirectRateLimitWorkerCap(cur)
+                                                    }
+                                                    val backoff = (1_000L shl attempt.coerceAtMost(4)).coerceAtMost(15_000L)
+                                                    val targetUntil = SystemClock.elapsedRealtime() + backoff
+                                                    rateLimitedUntilMs.updateAndGet { cur -> maxOf(cur, targetUntil) }
+                                                    if (attempt >= 6) {
+                                                        abortStreamConns()
+                                                        throw e
+                                                    }
+                                                    attempt++
+                                                    retryDelayMs = backoff
+                                                }
+                                                else -> {
+                                                    if (attempt >= 3) {
+                                                        abortStreamConns()
+                                                        throw e
+                                                    }
+                                                    attempt++
+                                                    retryDelayMs = 300L * attempt
+                                                }
+                                            }
                                         } finally {
+                                            streamConns.remove(chunkConn)
                                             unregisterDirectConn(downloadId, chunkConn)
                                             runCatching { chunkConn.disconnect() }
+                                            activeWorkersRunning.decrementAndGet()
                                         }
+                                        if (completedChunk) break
+                                        if (retryDelayMs > 0L) delay(retryDelayMs)
                                     }
                                 }
                             } finally {
@@ -2439,6 +2554,9 @@ class SocialMediaExtractor(private val context: Context) {
                 }
                 try {
                     jobs.awaitAll()
+                } catch (t: Throwable) {
+                    abortStreamConns()
+                    throw t
                 } finally {
                     persistCheckpoint(force = true)
                 }
@@ -2463,7 +2581,7 @@ class SocialMediaExtractor(private val context: Context) {
     ): File? {
         val cacheKey = "$trimmedUrl|${proxyUrl.orEmpty()}"
 
-        for (refreshPass in 0..1) {
+        for (refreshPass in 0..2) {
             if (isCancelled()) throw CancellationException("Direct fast download canceled")
 
             var info: ExtractedSocialInfo? = if (refreshPass == 0) {
@@ -2475,9 +2593,13 @@ class SocialMediaExtractor(private val context: Context) {
             } else {
                 null
             }
-            val usedCachedInfo = (info != null)
             if (info == null && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
-                info = tryFastYouTubeExtract(trimmedUrl, proxyConfig)?.also { fresh ->
+                info = tryFastYouTubeExtract(
+                    trimmed = trimmedUrl,
+                    proxyConfig = proxyConfig,
+                    forceFreshVisitorData = refreshPass >= 1,
+                    skipVisionOs = refreshPass >= 2
+                )?.also { fresh ->
                     extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fresh, System.currentTimeMillis())
                 }
             }
@@ -2673,12 +2795,23 @@ class SocialMediaExtractor(private val context: Context) {
                 if (isCancelled() || t is CancellationException || t is InterruptedException) {
                     throw t
                 }
-                if (refreshPass == 0 && usedCachedInfo && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
-                    // Preserve partial files and .fbstate checkpoints while refreshing expired CDN URLs
+                android.util.Log.w(
+                    "FetchBirdDirect",
+                    "Direct pass $refreshPass failed for $downloadId: ${t.javaClass.simpleName}: ${t.message}"
+                )
+                if (refreshPass < 2 && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
+                    // Preserve partial files and .fbstate checkpoints while refreshing expired CDN URLs / visitorData
+                    cachedVisitorData = null
+                    visitorDataFetchedAtMs = 0L
                     extractedInfoMemoryCache.remove(cacheKey)
                     runCatching { infoCacheFile(trimmedUrl).delete() }
+                    delay(300L * (refreshPass + 1))
                     continue
                 }
+                android.util.Log.w(
+                    "FetchBirdDirect",
+                    "Falling back to yt-dlp for $downloadId after exhausting direct passes"
+                )
                 // Fallback cleanly to yt-dlp if direct stream extraction/muxing fails permanently
                 workDir.listFiles()?.forEach { runCatching { it.delete() } }
                 return null
@@ -2730,7 +2863,12 @@ class SocialMediaExtractor(private val context: Context) {
         }
 
         ensureInitialized()
-        val multiConnEnabled = aria2cReady && workerCount > 1 && !hasClipTrim
+        val multiConnEnabled = SocialUrlClassifier.shouldUseAria2cForFallback(
+            aria2cReady = aria2cReady,
+            workerCount = workerCount,
+            hasClipTrim = hasClipTrim,
+            url = trimmed
+        )
 
         fun clearTransientFiles(includeParts: Boolean) {
             workDir.listFiles()?.forEach { file ->
@@ -2914,7 +3052,11 @@ class SocialMediaExtractor(private val context: Context) {
         }
 
         val cachedInfoFile = getFreshInfoCacheFile(trimmed)
-        val attempt1Args = emptyMap<String, String>()
+        val attempt1Args = if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+            mapOf("--extractor-args" to "youtube:player_client=android_vr,tv,web_safari")
+        } else {
+            emptyMap()
+        }
         try {
             if (cachedInfoFile != null) {
                 try {

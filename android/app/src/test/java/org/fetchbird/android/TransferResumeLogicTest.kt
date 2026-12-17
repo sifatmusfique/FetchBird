@@ -221,4 +221,92 @@ class TransferResumeLogicTest {
             )
         }
     }
+
+    @Test
+    fun `shouldRunRangeGetProbe falls back cleanly when HEAD drops or returns recoverable codes`() {
+        assertTrue(TransferResumePlanner.shouldRunRangeGetProbe(null))
+        assertTrue(TransferResumePlanner.shouldRunRangeGetProbe(200))
+        assertTrue(TransferResumePlanner.shouldRunRangeGetProbe(400))
+        assertTrue(TransferResumePlanner.shouldRunRangeGetProbe(403))
+        assertTrue(TransferResumePlanner.shouldRunRangeGetProbe(405))
+        assertTrue(TransferResumePlanner.shouldRunRangeGetProbe(501))
+        assertFalse(TransferResumePlanner.shouldRunRangeGetProbe(404))
+        assertFalse(TransferResumePlanner.shouldRunRangeGetProbe(410))
+    }
+
+    @Test
+    fun `shouldRetryWithNativeUserAgent triggers only on eligible errors without custom UA`() {
+        assertTrue(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = false,
+                currentUserAgent = TransferResumePlanner.DEFAULT_BROWSER_UA,
+                statusCode = null,
+                threwIo = true
+            )
+        )
+        assertTrue(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = false,
+                currentUserAgent = TransferResumePlanner.DEFAULT_BROWSER_UA,
+                statusCode = 403,
+                threwIo = false
+            )
+        )
+        assertTrue(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = false,
+                currentUserAgent = TransferResumePlanner.DEFAULT_BROWSER_UA,
+                statusCode = 406,
+                threwIo = false
+            )
+        )
+        assertFalse(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = true,
+                currentUserAgent = TransferResumePlanner.DEFAULT_BROWSER_UA,
+                statusCode = null,
+                threwIo = true
+            )
+        )
+        assertFalse(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = false,
+                currentUserAgent = TransferResumePlanner.NATIVE_CLIENT_UA,
+                statusCode = null,
+                threwIo = true
+            )
+        )
+        assertFalse(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = false,
+                currentUserAgent = TransferResumePlanner.DEFAULT_BROWSER_UA,
+                statusCode = 404,
+                threwIo = false
+            )
+        )
+        assertFalse(
+            TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                hasCustomUserAgent = false,
+                currentUserAgent = TransferResumePlanner.DEFAULT_BROWSER_UA,
+                statusCode = 200,
+                threwIo = false
+            )
+        )
+    }
+
+    @Test
+    fun `rate limit worker throttling and backoff scale safely to single worker and 60s cap`() {
+        assertEquals(8, TransferResumePlanner.computeRateLimitWorkerLimit(16))
+        assertEquals(4, TransferResumePlanner.computeRateLimitWorkerLimit(8))
+        assertEquals(2, TransferResumePlanner.computeRateLimitWorkerLimit(4))
+        assertEquals(1, TransferResumePlanner.computeRateLimitWorkerLimit(2))
+        assertEquals(1, TransferResumePlanner.computeRateLimitWorkerLimit(1))
+
+        assertEquals(5_000L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 1, retryAfterSeconds = 5L, segmentIndex = 3))
+        assertEquals(60_000L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 2, retryAfterSeconds = 120L, segmentIndex = 0))
+        assertEquals(1_000L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 1, retryAfterSeconds = 0L, segmentIndex = 0))
+
+        assertEquals(4_750L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 1, retryAfterSeconds = null, segmentIndex = 3))
+        assertEquals(30_000L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 4, retryAfterSeconds = null, segmentIndex = 0))
+    }
 }

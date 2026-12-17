@@ -139,6 +139,19 @@ class TransferEngine(
 
     private data class CachedProbe(val meta: ProbeMetadata, val cachedAtMs: Long)
 
+    private data class RawHttpProbe(
+        val finalUrl: String,
+        val status: Int,
+        val contentLength: Long?,
+        val acceptRanges: String?,
+        val rangeVerified: Boolean,
+        val etag: String?,
+        val lastModified: String?,
+        val contentType: String?,
+        val contentDisposition: String?,
+        val authHeader: String?
+    )
+
     private class ActiveSegment(
         val id: String,
         val segmentIndex: Int,
@@ -157,6 +170,7 @@ class TransferEngine(
     private val taskMutexes = ConcurrentHashMap<String, Mutex>()
     private val probeCache = ConcurrentHashMap<String, CachedProbe>()
     private val inFlightProbes = ConcurrentHashMap<String, Deferred<Result<ProbeMetadata>>>()
+    private val hostFallbackUserAgents = ConcurrentHashMap<String, String>()
     private val socialExtractor = SocialMediaExtractor(context)
     private val torrentEngine = TorrentEngine(context)
     private val liveTelemetry = MutableStateFlow<Map<String, LiveTaskTelemetry>>(emptyMap())
@@ -536,42 +550,131 @@ class TransferEngine(
                 }
                 val startNs = System.nanoTime()
                 val reqHeaders = buildHeadersForUrl(trimmed, overrideHeaders)
-
-                val headResp = executeWithSafeRedirects(trimmed, "HEAD", reqHeaders)
-                var finalUrl = headResp.finalUrl
-                var status = headResp.statusCode
-                var contentLength = headResp.contentLength
-                var acceptRanges = headResp.acceptRanges
-                var etag = headResp.etag
-                var lastModified = headResp.lastModified
-                var contentType = headResp.contentType
-                var contentDisposition = headResp.contentDisposition
-                var authHeader = headResp.wwwAuthenticate
-                headResp.disconnect()
-
-                // Range probe fallback (GET bytes=0-0) to verify real 206 support per TRD (including GET-only presigned URLs)
-                var rangeVerified = false
-                if (status in 200..299 || status == 400 || status == 403 || status == 405 || status == 501) {
-                    val rangeHeaders = buildHeadersForUrl(finalUrl, overrideHeaders).toMutableMap()
-                    rangeHeaders["Range"] = "bytes=0-0"
-                    rangeHeaders["Accept-Encoding"] = "identity"
-                    val getResp = executeWithSafeRedirects(finalUrl, "GET", rangeHeaders)
-                    finalUrl = getResp.finalUrl
-                    status = getResp.statusCode
-                    if (status == 206) {
-                        rangeVerified = true
-                        val rangeTotal = parseContentRangeTotal(getResp.contentRange)
-                        if (rangeTotal != null) contentLength = rangeTotal
-                    } else if (contentLength == null && getResp.contentLength != null) {
-                        contentLength = getResp.contentLength
+                val origHost = runCatching { URI(trimmed).host?.lowercase() }.getOrNull()
+                val hasCustomUa = overrideHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) } ||
+                    _customHeaders.value.any {
+                        it.name.equals("User-Agent", ignoreCase = true) &&
+                            (!it.originLocked || it.host.equals(origHost, ignoreCase = true) || it.host == "*")
                     }
-                    if (etag == null) etag = getResp.etag
-                    if (lastModified == null) lastModified = getResp.lastModified
-                    if (contentType == null) contentType = getResp.contentType
-                    if (contentDisposition == null) contentDisposition = getResp.contentDisposition
-                    if (authHeader == null) authHeader = getResp.wwwAuthenticate
-                    getResp.disconnect()
+
+                suspend fun runHttpProbe(headersForProbe: Map<String, String>): RawHttpProbe {
+                    val headResp = try {
+                        executeWithSafeRedirects(trimmed, "HEAD", headersForProbe)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    var finalUrl = headResp?.finalUrl ?: trimmed
+                    var status = headResp?.statusCode ?: -1
+                    var contentLength = headResp?.contentLength
+                    val acceptRanges = headResp?.acceptRanges
+                    var etag = headResp?.etag
+                    var lastModified = headResp?.lastModified
+                    var contentType = headResp?.contentType
+                    var contentDisposition = headResp?.contentDisposition
+                    var authHeader = headResp?.wwwAuthenticate
+                    headResp?.disconnect()
+
+                    // Range probe fallback (GET bytes=0-0) to verify real 206 support per TRD (including GET-only presigned URLs or HEAD-dropping servers)
+                    var rangeVerified = false
+                    if (TransferResumePlanner.shouldRunRangeGetProbe(headResp?.statusCode)) {
+                        val rangeHeaders = buildHeadersForUrl(finalUrl, overrideHeaders).toMutableMap()
+                        val probeUa = headersForProbe["User-Agent"]
+                        if (!hasCustomUa && !probeUa.isNullOrBlank()) {
+                            rangeHeaders["User-Agent"] = probeUa
+                        }
+                        rangeHeaders["Range"] = "bytes=0-0"
+                        rangeHeaders["Accept-Encoding"] = "identity"
+                        val getResp = if (headResp != null) {
+                            runCatching { executeWithSafeRedirects(finalUrl, "GET", rangeHeaders) }
+                                .onFailure { if (it is CancellationException) throw it }
+                                .getOrNull()
+                        } else {
+                            executeWithSafeRedirects(finalUrl, "GET", rangeHeaders)
+                        }
+                        if (getResp != null) {
+                            finalUrl = getResp.finalUrl
+                            status = getResp.statusCode
+                            if (status == 206) {
+                                rangeVerified = true
+                                val rangeTotal = parseContentRangeTotal(getResp.contentRange)
+                                if (rangeTotal != null) contentLength = rangeTotal
+                            } else if (contentLength == null && getResp.contentLength != null) {
+                                contentLength = getResp.contentLength
+                            }
+                            if (etag == null) etag = getResp.etag
+                            if (lastModified == null) lastModified = getResp.lastModified
+                            if (contentType == null) contentType = getResp.contentType
+                            if (contentDisposition == null) contentDisposition = getResp.contentDisposition
+                            if (authHeader == null) authHeader = getResp.wwwAuthenticate
+                            getResp.disconnect()
+                        }
+                    }
+
+                    return RawHttpProbe(
+                        finalUrl = finalUrl,
+                        status = status,
+                        contentLength = contentLength,
+                        acceptRanges = acceptRanges,
+                        rangeVerified = rangeVerified,
+                        etag = etag,
+                        lastModified = lastModified,
+                        contentType = contentType,
+                        contentDisposition = contentDisposition,
+                        authHeader = authHeader
+                    )
                 }
+
+                var primaryProbe: RawHttpProbe? = null
+                var primaryErr: Throwable? = null
+                try {
+                    primaryProbe = runHttpProbe(reqHeaders)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (ioe: IOException) {
+                    primaryErr = ioe
+                }
+
+                var resolvedProbe = primaryProbe
+                if (TransferResumePlanner.shouldRetryWithNativeUserAgent(
+                        hasCustomUserAgent = hasCustomUa,
+                        currentUserAgent = reqHeaders["User-Agent"],
+                        nativeUserAgent = TransferResumePlanner.NATIVE_CLIENT_UA,
+                        statusCode = primaryProbe?.status,
+                        threwIo = primaryErr != null
+                    )
+                ) {
+                    val retryHeaders = reqHeaders.toMutableMap().apply {
+                        put("User-Agent", TransferResumePlanner.NATIVE_CLIENT_UA)
+                    }
+                    val retried = try {
+                        runHttpProbe(retryHeaders)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (retried != null && retried.status in 200..299) {
+                        resolvedProbe = retried
+                        origHost?.let { hostFallbackUserAgents[it] = TransferResumePlanner.NATIVE_CLIENT_UA }
+                        runCatching { URI(retried.finalUrl).host?.lowercase() }
+                            .getOrNull()
+                            ?.let { hostFallbackUserAgents[it] = TransferResumePlanner.NATIVE_CLIENT_UA }
+                    }
+                }
+
+                val probe = resolvedProbe ?: throw (primaryErr ?: IllegalStateException("Failed to probe URL"))
+                var finalUrl = probe.finalUrl
+                var status = probe.status
+                var contentLength = probe.contentLength
+                val acceptRanges = probe.acceptRanges
+                val rangeVerified = probe.rangeVerified
+                var etag = probe.etag
+                var lastModified = probe.lastModified
+                var contentType = probe.contentType
+                var contentDisposition = probe.contentDisposition
+                var authHeader = probe.authHeader
 
                 // Fallback to universal yt-dlp extractor if URL returned an HTML webpage instead of a direct media binary
                 if (status in 200..299 && contentType?.contains("text/html", ignoreCase = true) == true) {
@@ -1586,6 +1689,7 @@ class TransferEngine(
         val maxSegments = 48
         val nextSegIndex = AtomicInteger((existingSegments.maxOfOrNull { it.segmentIndex } ?: -1) + 1)
         val rateLimitedUntilMs = AtomicLong(0L)
+        val sawRateLimit = AtomicBoolean(false)
         val activeWorkerLimit = AtomicInteger(workerCount.coerceAtLeast(1))
         val activeWorkersRunning = AtomicInteger(0)
         downloadDao.updateProgress(entity.id, initialCommitted, totalBytes)
@@ -1626,9 +1730,9 @@ class TransferEngine(
         }
 
         suspend fun claimStolenSegment(): ActiveSegment? {
-            if (!settings.state.value.dynamicRangeReallocation || cancelFlag.get()) return null
+            if (!settings.state.value.dynamicRangeReallocation || sawRateLimit.get() || cancelFlag.get()) return null
             return stealMutex.withLock {
-                if (activeSegments.size >= maxSegments || cancelFlag.get()) return@withLock null
+                if (activeSegments.size >= maxSegments || sawRateLimit.get() || cancelFlag.get()) return@withLock null
                 val donor = activeSegments
                     .filter { !it.finished.get() }
                     .maxByOrNull { it.endByte.get() - it.cursor.get() + 1L }
@@ -1694,6 +1798,7 @@ class TransferEngine(
                                 workerSpeeds = workerSpeeds,
                                 cancelFlag = cancelFlag,
                                 rateLimitedUntilMs = rateLimitedUntilMs,
+                                sawRateLimit = sawRateLimit,
                                 activeWorkerLimit = activeWorkerLimit,
                                 activeWorkersRunning = activeWorkersRunning
                             )
@@ -1720,6 +1825,7 @@ class TransferEngine(
         workerSpeeds: ConcurrentHashMap<Int, Long>,
         cancelFlag: AtomicBoolean,
         rateLimitedUntilMs: AtomicLong,
+        sawRateLimit: AtomicBoolean,
         activeWorkerLimit: AtomicInteger,
         activeWorkersRunning: AtomicInteger
     ) {
@@ -1739,7 +1845,8 @@ class TransferEngine(
         try {
             var lastError: Throwable? = null
             var attempt = 0
-            while (attempt <= 5) {
+            var ioAttempts = 0
+            while (attempt <= 10) {
                 if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
                     lastError = null
                     break
@@ -1753,16 +1860,26 @@ class TransferEngine(
                     lastError = null
                     break
                 }
-                while (!cancelFlag.get() && activeWorkersRunning.get() >= activeWorkerLimit.get()) {
+                var acquiredSlot = false
+                while (!cancelFlag.get()) {
+                    val cur = activeWorkersRunning.get()
+                    val lim = activeWorkerLimit.get().coerceAtLeast(1)
+                    if (cur < lim && activeWorkersRunning.compareAndSet(cur, cur + 1)) {
+                        acquiredSlot = true
+                        break
+                    }
                     delay(120L)
                 }
+                if (!acquiredSlot) break
                 if (cancelFlag.get() || cursor > activeSeg.endByte.get()) {
+                    activeWorkersRunning.decrementAndGet()
                     lastError = null
                     break
                 }
 
                 val currentEnd = activeSeg.endByte.get()
                 if (cursor > currentEnd) {
+                    activeWorkersRunning.decrementAndGet()
                     lastError = null
                     break
                 }
@@ -1771,7 +1888,8 @@ class TransferEngine(
                 headers["Accept-Encoding"] = "identity"
 
                 var resp: HttpResp? = null
-                activeWorkersRunning.incrementAndGet()
+                var pendingRetryDelayMs = 0L
+                var retryScheduled = false
                 try {
                     resp = executeWithSafeRedirects(finalUrl, "GET", headers)
                     registerConnection(entity.id, resp)
@@ -1780,80 +1898,95 @@ class TransferEngine(
                     val isServerTransient = resp.statusCode in 500..504
                     if (resp.statusCode != 206 && !isFullSingleSegmentOk) {
                         val err = IllegalStateException("Segment #${activeSeg.segmentIndex} expected HTTP 206, got ${resp.statusCode}")
-                        val maxRetries = if (isRateLimited) 5 else 3
+                        val maxRetries = if (isRateLimited) 10 else 3
                         if ((isRateLimited || isServerTransient) && attempt < maxRetries && !cancelFlag.get()) {
                             lastError = err
                             attempt++
-                            val delayMs = if (isRateLimited) {
-                                activeWorkerLimit.updateAndGet { cur -> (cur / 2).coerceAtLeast(2) }
-                                val retryAfterMs = resp.retryAfterSeconds?.coerceIn(1L, 30L)?.times(1000L)
-                                val fallbackMs = (1500L shl attempt.coerceAtMost(3)) + (activeSeg.segmentIndex * 150L)
-                                val chosen = maxOf(retryAfterMs ?: fallbackMs, 1000L)
+                            pendingRetryDelayMs = if (isRateLimited) {
+                                sawRateLimit.set(true)
+                                activeWorkerLimit.updateAndGet { TransferResumePlanner.computeRateLimitWorkerLimit(it) }
+                                val chosen = TransferResumePlanner.computeRateLimitBackoffMs(
+                                    attempt = attempt,
+                                    retryAfterSeconds = resp.retryAfterSeconds,
+                                    segmentIndex = activeSeg.segmentIndex
+                                )
                                 val targetUntil = System.currentTimeMillis() + chosen
                                 rateLimitedUntilMs.updateAndGet { prev -> maxOf(prev, targetUntil) }
                                 chosen
                             } else {
                                 400L * attempt
                             }
-                            delay(delayMs)
-                            continue
+                            retryScheduled = true
+                        } else {
+                            throw err
                         }
-                        throw err
-                    }
-                    val rawStream = resp.stream ?: throw IllegalStateException("Empty response stream")
-                    BufferedInputStream(rawStream, 256 * 1024).use { stream ->
-                        RandomAccessFile(stagingFile, "rw").use { raf ->
-                            raf.seek(cursor)
-                            while (!cancelFlag.get()) {
-                                val segEndNow = activeSeg.endByte.get()
-                                val toRead = minOf(buffer.size.toLong(), segEndNow - cursor + 1L).toInt()
-                                if (toRead <= 0) break
-                                val read = try {
-                                    stream.read(buffer, 0, toRead)
-                                } catch (ioe: Throwable) {
-                                    if (cancelFlag.get()) -1 else throw ioe
-                                }
-                                if (read == -1) break
-                                raf.write(buffer, 0, read)
-                                cursor += read
-                                activeSeg.cursor.set(cursor)
-                                totalWritten.addAndGet(read.toLong())
-                                bytesWindow += read
+                    } else {
+                        val rawStream = resp.stream ?: throw IllegalStateException("Empty response stream")
+                        BufferedInputStream(rawStream, 256 * 1024).use { stream ->
+                            RandomAccessFile(stagingFile, "rw").use { raf ->
+                                raf.seek(cursor)
+                                while (!cancelFlag.get()) {
+                                    val segEndNow = activeSeg.endByte.get()
+                                    val toRead = minOf(buffer.size.toLong(), segEndNow - cursor + 1L).toInt()
+                                    if (toRead <= 0) break
+                                    val read = try {
+                                        stream.read(buffer, 0, toRead)
+                                    } catch (ioe: Throwable) {
+                                        if (cancelFlag.get()) -1 else throw ioe
+                                    }
+                                    if (read == -1) break
+                                    raf.write(buffer, 0, read)
+                                    cursor += read
+                                    activeSeg.cursor.set(cursor)
+                                    totalWritten.addAndGet(read.toLong())
+                                    bytesWindow += read
 
-                                val now = System.currentTimeMillis()
-                                val dt = now - lastSpeedAt
-                                if (dt >= 450L) {
-                                    workerSpeeds[activeSeg.segmentIndex] = (bytesWindow * 1000L) / dt
-                                    bytesWindow = 0L
-                                    lastSpeedAt = now
+                                    val now = System.currentTimeMillis()
+                                    val dt = now - lastSpeedAt
+                                    if (dt >= 450L) {
+                                        workerSpeeds[activeSeg.segmentIndex] = (bytesWindow * 1000L) / dt
+                                        bytesWindow = 0L
+                                        lastSpeedAt = now
+                                    }
+                                    if (cursor - lastPersistBytes >= 512 * 1024L && now - lastPersistAt >= 600L) {
+                                        segmentDao.updateProgress(activeSeg.id, cursor, "DOWNLOADING")
+                                        lastPersistBytes = cursor
+                                        lastPersistAt = now
+                                    }
+                                    applyRateLimitIfConfigured(read) { cancelFlag.get() }
                                 }
-                                if (cursor - lastPersistBytes >= 512 * 1024L && now - lastPersistAt >= 600L) {
-                                    segmentDao.updateProgress(activeSeg.id, cursor, "DOWNLOADING")
-                                    lastPersistBytes = cursor
-                                    lastPersistAt = now
-                                }
-                                applyRateLimitIfConfigured(read) { cancelFlag.get() }
+                                runCatching { raf.fd.sync() }
                             }
-                            runCatching { raf.fd.sync() }
                         }
+                        lastError = null
                     }
-                    lastError = null
-                    break
                 } catch (ioe: IOException) {
                     if (cancelFlag.get()) {
                         lastError = null
                         break
                     }
                     lastError = ioe
-                    attempt++
-                    if (attempt > 3) throw ioe
-                    delay(400L * attempt)
+                    ioAttempts++
+                    if (ioAttempts > 3) throw ioe
+                    pendingRetryDelayMs = 400L * ioAttempts
+                    retryScheduled = true
                 } finally {
-                    activeWorkersRunning.decrementAndGet()
+                    if (acquiredSlot) {
+                        activeWorkersRunning.decrementAndGet()
+                    }
                     if (resp != null) {
                         unregisterConnection(entity.id, resp)
                         resp.disconnect()
                     }
+                }
+                if (retryScheduled) {
+                    if (pendingRetryDelayMs > 0L && !cancelFlag.get()) {
+                        delay(pendingRetryDelayMs)
+                    }
+                    continue
+                }
+                if (cursor > activeSeg.endByte.get() || lastError == null) {
+                    break
                 }
             }
             if (lastError != null && !cancelFlag.get()) {
@@ -2996,8 +3129,9 @@ class TransferEngine(
     private suspend fun buildHeadersForUrl(url: String, overrides: Map<String, String> = emptyMap()): Map<String, String> {
         val uri = runCatching { URI(url) }.getOrNull()
         val host = uri?.host?.lowercase()
+        val defaultUa = host?.let { hostFallbackUserAgents[it] } ?: TransferResumePlanner.DEFAULT_BROWSER_UA
         val result = linkedMapOf(
-            "User-Agent" to "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 FetchBird/0.1.7",
+            "User-Agent" to defaultUa,
             "Connection" to "keep-alive"
         )
         if (host != null) {
@@ -3088,40 +3222,45 @@ class TransferEngine(
                 }
             }
 
-            val status = conn.responseCode
-            if (status in listOf(301, 302, 303, 307, 308) && redirects < maxRedirects) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank()) {
-                    throw IllegalStateException("Redirect $status without Location header")
+            try {
+                val status = conn.responseCode
+                if (status in listOf(301, 302, 303, 307, 308) && redirects < maxRedirects) {
+                    val loc = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (loc.isNullOrBlank()) {
+                        throw IllegalStateException("Redirect $status without Location header")
+                    }
+                    currentUrl = URI(currentUrl).resolve(loc).toString()
+                    redirects++
+                    continue
                 }
-                currentUrl = URI(currentUrl).resolve(loc).toString()
-                redirects++
-                continue
+
+                val stream = runCatching {
+                    if (status >= 400) conn.errorStream else conn.inputStream
+                }.getOrNull()
+
+                val lenHeader = conn.getHeaderField("Content-Length")?.toLongOrNull()
+                    ?: conn.contentLengthLong.takeIf { it >= 0 }
+
+                return HttpResp(
+                    finalUrl = currentUrl,
+                    statusCode = status,
+                    contentLength = lenHeader,
+                    contentRange = conn.getHeaderField("Content-Range"),
+                    acceptRanges = conn.getHeaderField("Accept-Ranges"),
+                    etag = conn.getHeaderField("ETag"),
+                    lastModified = conn.getHeaderField("Last-Modified"),
+                    contentType = conn.contentType?.substringBefore(';')?.trim(),
+                    contentDisposition = conn.getHeaderField("Content-Disposition"),
+                    wwwAuthenticate = conn.getHeaderField("WWW-Authenticate"),
+                    retryAfterSeconds = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull(),
+                    stream = stream,
+                    conn = conn
+                )
+            } catch (t: Throwable) {
+                runCatching { conn.disconnect() }
+                throw t
             }
-
-            val stream = runCatching {
-                if (status >= 400) conn.errorStream else conn.inputStream
-            }.getOrNull()
-
-            val lenHeader = conn.getHeaderField("Content-Length")?.toLongOrNull()
-                ?: conn.contentLengthLong.takeIf { it >= 0 }
-
-            return HttpResp(
-                finalUrl = currentUrl,
-                statusCode = status,
-                contentLength = lenHeader,
-                contentRange = conn.getHeaderField("Content-Range"),
-                acceptRanges = conn.getHeaderField("Accept-Ranges"),
-                etag = conn.getHeaderField("ETag"),
-                lastModified = conn.getHeaderField("Last-Modified"),
-                contentType = conn.contentType?.substringBefore(';')?.trim(),
-                contentDisposition = conn.getHeaderField("Content-Disposition"),
-                wwwAuthenticate = conn.getHeaderField("WWW-Authenticate"),
-                retryAfterSeconds = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull(),
-                stream = stream,
-                conn = conn
-            )
         }
     }
 
@@ -3339,5 +3478,35 @@ internal object TransferResumePlanner {
         DownloadStatus.VERIFYING,
         DownloadStatus.COMMITTING,
         DownloadStatus.CONFLICT -> false
+    }
+
+    const val DEFAULT_BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+    const val NATIVE_CLIENT_UA = "FetchBird/1.0.0 (Android)"
+
+    fun shouldRunRangeGetProbe(headStatus: Int?): Boolean =
+        headStatus == null || headStatus in 200..299 || headStatus == 400 || headStatus == 403 || headStatus == 405 || headStatus == 501
+
+    fun shouldRetryWithNativeUserAgent(
+        hasCustomUserAgent: Boolean,
+        currentUserAgent: String?,
+        nativeUserAgent: String = NATIVE_CLIENT_UA,
+        statusCode: Int?,
+        threwIo: Boolean
+    ): Boolean {
+        if (hasCustomUserAgent || currentUserAgent == nativeUserAgent) return false
+        return threwIo || statusCode == 403 || statusCode == 406
+    }
+
+    fun computeRateLimitWorkerLimit(currentLimit: Int): Int =
+        (currentLimit / 2).coerceAtLeast(1)
+
+    fun computeRateLimitBackoffMs(attempt: Int, retryAfterSeconds: Long?, segmentIndex: Int): Long {
+        if (retryAfterSeconds != null) {
+            return (retryAfterSeconds.coerceIn(1L, 60L) * 1000L).coerceAtLeast(1_000L)
+        }
+        val base = (2_000L shl attempt.coerceIn(1, 4)).coerceAtMost(30_000L)
+        val jitter = ((segmentIndex.coerceAtLeast(0) % 8) * 250L)
+        return (base + jitter).coerceAtLeast(1_000L)
     }
 }

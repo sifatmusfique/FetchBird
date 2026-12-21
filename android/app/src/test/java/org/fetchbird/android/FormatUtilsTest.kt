@@ -32,6 +32,21 @@ class FormatUtilsTest {
     }
 
     @Test
+    fun extractFilenameDecodesRfc5987FilenameStar() {
+        val both = FormatUtils.extractFilenameFromUrl(
+            "https://drive.usercontent.google.com/download?id=123",
+            "attachment; filename=\"Deva 2025 Hindi WEB-DL 720p.mkv\"; filename*=UTF-8''Deva%202025%20Hindi%20WEB-DL%20720p.mkv"
+        )
+        assertEquals("Deva 2025 Hindi WEB-DL 720p.mkv", both)
+
+        val starOnly = FormatUtils.extractFilenameFromUrl(
+            "https://drive.usercontent.google.com/download?id=123",
+            "attachment; filename*=UTF-8''Movie%20%282025%29+720p.mkv"
+        )
+        assertEquals("Movie (2025)+720p.mkv", starOnly)
+    }
+
+    @Test
     fun formatHourFormats12HourClock() {
         assertEquals("12:00 AM", FormatUtils.formatHour(0))
         assertEquals("02:00 AM", FormatUtils.formatHour(2))

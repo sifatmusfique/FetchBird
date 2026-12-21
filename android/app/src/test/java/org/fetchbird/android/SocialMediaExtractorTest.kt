@@ -481,4 +481,126 @@ class SocialMediaExtractorTest {
         assertEquals(1, SocialUrlClassifier.computeDirectRateLimitWorkerCap(2))
         assertEquals(1, SocialUrlClassifier.computeDirectRateLimitWorkerCap(1))
     }
+
+    @Test
+    fun `SocialProgressTracker never fabricates total size for unknown-size streams`() {
+        val tracker = SocialUrlClassifier.SocialProgressTracker(initialExpectedTotal = null)
+        val first = tracker.sample(
+            parsedDownloaded = null,
+            parsedTotal = null,
+            diskCompleted = 0L,
+            diskActivePart = 30_000_000L
+        )
+        assertEquals(30_000_000L, first.first)
+        assertEquals(null, first.second)
+
+        val second = tracker.sample(
+            parsedDownloaded = null,
+            parsedTotal = null,
+            diskCompleted = 0L,
+            diskActivePart = 1_200_000_000L
+        )
+        assertEquals(1_200_000_000L, second.first)
+        assertEquals(null, second.second)
+
+        tracker.onPostProcessingStarted()
+        val post = tracker.sample(
+            parsedDownloaded = null,
+            parsedTotal = null,
+            diskCompleted = 1_300_000_000L,
+            diskActivePart = 0L
+        )
+        assertEquals(1_300_000_000L, post.first)
+        assertEquals(null, post.second)
+    }
+
+    @Test
+    fun `SocialProgressTracker does not double count on single stream completion rename or duplicate destination`() {
+        val tracker = SocialUrlClassifier.SocialProgressTracker(initialExpectedTotal = null)
+        tracker.onNewStreamDestination("/tmp/yt/payload.mkv")
+        val inFlight = tracker.sample(
+            parsedDownloaded = 1_000_000_000L,
+            parsedTotal = 1_200_000_000L,
+            diskCompleted = 0L,
+            diskActivePart = 1_000_000_000L
+        )
+        assertEquals(1_000_000_000L, inFlight.first)
+        assertEquals(1_200_000_000L, inFlight.second)
+
+        // Duplicate destination line for same path must be ignored
+        tracker.onNewStreamDestination("/tmp/yt/payload.mkv")
+        // File finishes and renames from .part -> completed file
+        val completed = tracker.sample(
+            parsedDownloaded = 1_200_000_000L,
+            parsedTotal = 1_200_000_000L,
+            diskCompleted = 1_200_000_000L,
+            diskActivePart = 0L
+        )
+        assertEquals(1_200_000_000L, completed.second)
+        assertEquals((1_200_000_000L * 99L) / 100L, completed.first)
+    }
+
+    @Test
+    fun `SocialProgressTracker drops stale initial estimate when exceeded without parsedTotal`() {
+        val tracker = SocialUrlClassifier.SocialProgressTracker(initialExpectedTotal = 10_000_000L)
+        val initial = tracker.sample(
+            parsedDownloaded = null,
+            parsedTotal = null,
+            diskCompleted = 0L,
+            diskActivePart = 5_000_000L
+        )
+        assertEquals(5_000_000L, initial.first)
+        assertEquals(10_000_000L, initial.second)
+
+        val exceeded = tracker.sample(
+            parsedDownloaded = null,
+            parsedTotal = null,
+            diskCompleted = 0L,
+            diskActivePart = 15_000_000L
+        )
+        assertEquals(15_000_000L, exceeded.first)
+        assertEquals(null, exceeded.second)
+    }
+
+    @Test
+    fun `normalizeMediaFilename prevents double extensions and preserves dotted titles`() {
+        assertTrue(SocialUrlClassifier.hasKnownMediaExtension("Deva 2025 Hindi WEB-DL 720p.mkv"))
+        assertFalse(SocialUrlClassifier.hasKnownMediaExtension("Movie v1.2"))
+        assertEquals("Deva 2025 Hindi WEB-DL 720p.mp4", SocialUrlClassifier.normalizeMediaFilename("Deva 2025 Hindi WEB-DL 720p.mkv", "mp4"))
+        assertEquals("Deva 2025 Hindi WEB-DL 720p.mkv", SocialUrlClassifier.normalizeMediaFilename("Deva 2025 Hindi WEB-DL 720p.mkv", "mkv"))
+        assertEquals("Movie v1.2.mp4", SocialUrlClassifier.normalizeMediaFilename("Movie v1.2", "mp4"))
+        assertEquals("Movie v1.2.mkv", SocialUrlClassifier.normalizeMediaFilename("Movie v1.2.mp4", "mkv"))
+    }
+
+    @Test
+    fun `isSuspiciousDiskSpeedJump flags sparse allocation spikes and allows real speed ramps`() {
+        assertTrue(
+            SocialUrlClassifier.isSuspiciousDiskSpeedJump(
+                deltaBytes = 900L * 1024L * 1024L,
+                dtMs = 500L,
+                previousSmoothedBps = 5L * 1024L * 1024L
+            )
+        )
+        assertFalse(
+            SocialUrlClassifier.isSuspiciousDiskSpeedJump(
+                deltaBytes = 10L * 1024L * 1024L,
+                dtMs = 500L,
+                previousSmoothedBps = 5L * 1024L * 1024L
+            )
+        )
+        assertFalse(
+            SocialUrlClassifier.isSuspiciousDiskSpeedJump(
+                deltaBytes = 150L * 1024L * 1024L,
+                dtMs = 1_000L,
+                previousSmoothedBps = 80L * 1024L * 1024L
+            )
+        )
+        assertFalse(
+            SocialUrlClassifier.isSuspiciousDiskSpeedJump(
+                deltaBytes = 200L * 1024L * 1024L,
+                dtMs = 2_000L,
+                previousSmoothedBps = 5L * 1024L * 1024L
+            )
+        )
+    }
 }

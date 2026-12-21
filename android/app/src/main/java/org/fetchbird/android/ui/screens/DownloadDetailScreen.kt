@@ -165,6 +165,7 @@ fun DownloadDetailScreen(
 
         val isRunning = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.PROBING
         val isCompleted = item.status == DownloadStatus.COMPLETED
+        val hasKnownTotal = item.totalBytes != null && item.totalBytes > 0L
         val host = FormatUtils.extractHost(item.sourceUrl)
         val hasRealTelemetry = telemetry.speedHistory.any { it > 0L }
 
@@ -208,7 +209,11 @@ fun DownloadDetailScreen(
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "${item.progressPercent}%",
+                                    text = when {
+                                        isCompleted -> "100%"
+                                        hasKnownTotal -> "${item.progressPercent}%"
+                                        else -> "—"
+                                    },
                                     style = FetchbirdType.LargeTitle,
                                     color = if (isCompleted) FetchbirdTokens.StatusSuccess else FetchbirdTokens.Primary
                                 )
@@ -229,19 +234,34 @@ fun DownloadDetailScreen(
                             }
                         }
 
-                        LinearProgressIndicator(
-                            progress = { item.progressFraction.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = if (isCompleted) FetchbirdTokens.StatusSuccess else FetchbirdTokens.Primary,
-                            trackColor = FetchbirdTokens.SurfaceContainer,
-                            drawStopIndicator = {}
-                        )
+                        if (isRunning && !hasKnownTotal) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = FetchbirdTokens.Primary,
+                                trackColor = FetchbirdTokens.SurfaceContainer
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { item.progressFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = if (isCompleted) FetchbirdTokens.StatusSuccess else FetchbirdTokens.Primary,
+                                trackColor = FetchbirdTokens.SurfaceContainer,
+                                drawStopIndicator = {}
+                            )
+                        }
 
                         Text(
-                            text = "${FormatUtils.formatBytes(item.downloadedBytes)} of ${FormatUtils.formatBytes(item.totalBytes)}",
+                            text = when {
+                                hasKnownTotal -> "${FormatUtils.formatBytes(item.downloadedBytes)} of ${FormatUtils.formatBytes(item.totalBytes)}"
+                                isCompleted -> FormatUtils.formatBytes(item.downloadedBytes)
+                                else -> "${FormatUtils.formatBytes(item.downloadedBytes)} downloaded"
+                            },
                             style = FetchbirdType.MonoMetricSm,
                             color = FetchbirdTokens.OnSurfaceVariant
                         )

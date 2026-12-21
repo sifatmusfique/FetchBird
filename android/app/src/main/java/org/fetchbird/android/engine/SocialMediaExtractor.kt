@@ -920,6 +920,40 @@ object SocialUrlClassifier {
         }
     }
 
+    private val knownMediaExtensions = setOf(
+        "mp4", "mkv", "webm", "m4a", "mp3", "opus", "ogg",
+        "mov", "avi", "flv", "ts", "m4v", "wav", "flac", "aac", "3gp"
+    )
+
+    fun hasKnownMediaExtension(name: String): Boolean {
+        val clean = name.trim()
+        val dot = clean.lastIndexOf('.')
+        if (dot <= 0 || dot >= clean.length - 1) return false
+        return clean.substring(dot + 1).lowercase(Locale.ROOT) in knownMediaExtensions
+    }
+
+    fun normalizeMediaFilename(rawName: String, targetExt: String): String {
+        val cleanExt = targetExt.trim().trimStart('.').lowercase(Locale.ROOT).ifBlank { "mp4" }
+        val cleanName = rawName.trim().ifBlank { "media" }
+        if (cleanName.endsWith(".$cleanExt", ignoreCase = true)) return cleanName
+        val dot = cleanName.lastIndexOf('.')
+        return if (dot > 0 && dot < cleanName.length - 1 &&
+            cleanName.substring(dot + 1).lowercase(Locale.ROOT) in knownMediaExtensions
+        ) {
+            "${cleanName.substring(0, dot)}.$cleanExt"
+        } else {
+            "$cleanName.$cleanExt"
+        }
+    }
+
+    internal fun isSuspiciousDiskSpeedJump(
+        deltaBytes: Long,
+        dtMs: Long,
+        previousSmoothedBps: Long
+    ): Boolean = dtMs < 1_500L &&
+        deltaBytes > 128L * 1024L * 1024L &&
+        previousSmoothedBps < 32L * 1024L * 1024L
+
     internal class SocialProgressTracker(initialExpectedTotal: Long?) {
         private var completedStreamsBytes = 0L
         private var currentStreamDownloaded = 0L
@@ -927,9 +961,15 @@ object SocialUrlClassifier {
         private var maxFractionSoFar = 0f
         private var stableExpectedTotal = initialExpectedTotal?.takeIf { it > 0L }
         private var lockedAtPostProcessing = false
+        private var lastDestinationPath: String? = null
 
         @Synchronized
-        fun onNewStreamDestination() {
+        fun onNewStreamDestination(destinationPath: String? = null) {
+            val cleanDest = destinationPath?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanDest != null && cleanDest == lastDestinationPath) return
+            if (cleanDest != null) {
+                lastDestinationPath = cleanDest
+            }
             if (currentStreamDownloaded > 0L || currentStreamTotal > 0L) {
                 completedStreamsBytes += maxOf(currentStreamDownloaded, currentStreamTotal)
                 currentStreamDownloaded = 0L
@@ -959,23 +999,34 @@ object SocialUrlClassifier {
                 currentStreamDownloaded = diskActivePart
             }
 
-            val completedBase = if (completedStreamsBytes > 0L) completedStreamsBytes else diskCompleted
-            val rawDownloaded = if (completedStreamsBytes > 0L) {
-                completedStreamsBytes + currentStreamDownloaded
-            } else {
-                maxOf(diskCompleted + currentStreamDownloaded, currentStreamDownloaded)
+            val completedBase = when {
+                completedStreamsBytes > 0L -> completedStreamsBytes
+                diskActivePart > 0L && diskCompleted > 0L -> diskCompleted
+                else -> 0L
             }
+            val rawDownloaded = maxOf(
+                completedStreamsBytes + currentStreamDownloaded,
+                diskCompleted + diskActivePart
+            )
 
             val sumKnownTotal = if (currentStreamTotal > 0L) {
                 completedBase + currentStreamTotal
             } else {
                 null
             }
-            val effectiveTotal = listOfNotNull(stableExpectedTotal, sumKnownTotal, rawDownloaded.takeIf { it > 0L })
+            val knownTotal = listOfNotNull(stableExpectedTotal, sumKnownTotal)
                 .maxOrNull()
                 ?.takeIf { it > 0L }
-            if (effectiveTotal != null) {
-                stableExpectedTotal = effectiveTotal
+            val effectiveTotal = when {
+                knownTotal == null -> null
+                sumKnownTotal != null -> maxOf(knownTotal, sumKnownTotal).also { stableExpectedTotal = it }
+                rawDownloaded > knownTotal -> {
+                    // Only an approximate initial estimate existed and actual bytes exceeded it;
+                    // clear the stale estimate and report unknown total instead of faking 98%.
+                    stableExpectedTotal = null
+                    null
+                }
+                else -> knownTotal.also { stableExpectedTotal = it }
             }
 
             if (effectiveTotal == null) {
@@ -1818,10 +1869,17 @@ class SocialMediaExtractor(private val context: Context) {
         val options = SocialUrlClassifier.buildFormatOptions(info.formats, info.durationSeconds)
         val platform = SocialUrlClassifier.detectPlatformLabel(trimmed, info.extractor)
         val cleanTitle = FormatUtils.sanitizeFilename(info.title ?: "${platform}_video")
-        val suggestedFilename = if (cleanTitle.endsWith(".mp4", true) || cleanTitle.endsWith(".m4a", true) || cleanTitle.endsWith(".mp3", true)) {
+        val suggestedFilename = if (SocialUrlClassifier.hasKnownMediaExtension(cleanTitle)) {
             cleanTitle
         } else {
-            "$cleanTitle.mp4"
+            val defaultExt = info.formats.firstOrNull { !it.hasVideo && it.hasAudio }
+                ?.takeIf { info.formats.none { f -> f.hasVideo } }
+                ?.ext
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotBlank() }
+                ?: "mp4"
+            "$cleanTitle.$defaultExt"
         }
         return ProbeMetadata(
             url = trimmed,
@@ -2162,7 +2220,8 @@ class SocialMediaExtractor(private val context: Context) {
         proxyConfig: ProxyConfig?,
         isCancelled: () -> Boolean,
         onDeltaBytes: (Long) -> Unit,
-        onResetBytes: (Long) -> Unit = {}
+        onResetBytes: (Long) -> Unit = {},
+        onTotalSizeDiscovered: (Long) -> Unit = {}
     ): Long {
         fun openConn(targetUrl: String, rangeHeader: String? = null): HttpURLConnection {
             val conn = (URL(targetUrl).openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
@@ -2251,6 +2310,9 @@ class SocialMediaExtractor(private val context: Context) {
                 } else if (resolvedTotal <= 0L && cl != null) {
                     resolvedTotal = if (append) cl + resumeOffset else cl
                 }
+                if (resolvedTotal > 0L) {
+                    onTotalSizeDiscovered(resolvedTotal)
+                }
                 val activeCkpt = DirectStreamCheckpoint.createSequential(resolvedTotal, currentPos)
                 ckpt.cursors[0] = currentPos
                 RandomAccessFile(targetFile, "rw").use { raf ->
@@ -2300,6 +2362,9 @@ class SocialMediaExtractor(private val context: Context) {
 
         val expectedLen = knownLength?.takeIf { it > 0L }
         val existing = DirectStreamCheckpoint.load(stateFile)?.takeIf { it.canResumeWith(targetFile, expectedLen) }
+        if (existing != null && existing.totalSize > 0L) {
+            onTotalSizeDiscovered(existing.totalSize)
+        }
         if (existing != null && existing.isComplete()) {
             return existing.totalSize
         }
@@ -2318,6 +2383,9 @@ class SocialMediaExtractor(private val context: Context) {
         if (existing != null) {
             checkpoint = existing
             totalSize = existing.totalSize
+            if (totalSize > 0L) {
+                onTotalSizeDiscovered(totalSize)
+            }
         } else {
             val firstChunkSize = 1_048_576L
             val chunkSize = 4_194_304L
@@ -2338,6 +2406,9 @@ class SocialMediaExtractor(private val context: Context) {
                 totalSize = cr.substringAfter('/', "").trim().toLongOrNull()
                     ?: expectedLen
                     ?: throw IllegalStateException("Missing total size in Content-Range: $cr")
+                if (totalSize > 0L) {
+                    onTotalSizeDiscovered(totalSize)
+                }
 
                 checkpoint = DirectStreamCheckpoint.createParallel(totalSize, firstChunkSize, chunkSize)
                 var firstWritten = 0L
@@ -2608,11 +2679,16 @@ class SocialMediaExtractor(private val context: Context) {
 
             val knownVideoBytes = plan.video?.fileSizeBytes?.takeIf { it > 0L }
             val knownAudioBytes = plan.audio?.fileSizeBytes?.takeIf { it > 0L }
-            val exactCombinedTotal = when {
-                plan.video != null && plan.audio != null ->
-                    if (knownVideoBytes != null && knownAudioBytes != null) knownVideoBytes + knownAudioBytes else expectedTotalBytesHint
-                plan.video != null -> knownVideoBytes ?: expectedTotalBytesHint
-                else -> knownAudioBytes ?: expectedTotalBytesHint
+            val videoTotalRef = AtomicLong(knownVideoBytes ?: 0L)
+            val audioTotalRef = AtomicLong(knownAudioBytes ?: 0L)
+            fun resolveCombinedTotal(): Long? = when {
+                plan.video != null && plan.audio != null -> {
+                    val v = videoTotalRef.get()
+                    val a = audioTotalRef.get()
+                    if (v > 0L && a > 0L) v + a else expectedTotalBytesHint
+                }
+                plan.video != null -> videoTotalRef.get().takeIf { it > 0L } ?: expectedTotalBytesHint
+                else -> audioTotalRef.get().takeIf { it > 0L } ?: expectedTotalBytesHint
             }?.takeIf { it > 0L }
 
             val needsFfmpeg = (plan.video != null && plan.audio != null) ||
@@ -2639,7 +2715,7 @@ class SocialMediaExtractor(private val context: Context) {
             val startNow = SystemClock.elapsedRealtime()
             val speedWindow = ArrayDeque<Pair<Long, Long>>().apply { addLast(startNow to initialTransferred) }
             val smoothedSpeed = AtomicLong(0L)
-            val initialTotal = exactCombinedTotal?.coerceAtLeast(initialTransferred)
+            val initialTotal = resolveCombinedTotal()
             val initialPct = if (initialTotal != null && initialTotal > 0L && initialTransferred > 0L) {
                 ((initialTransferred.toFloat() / initialTotal.toFloat()) * 100f).coerceIn(0f, 99f)
             } else {
@@ -2665,7 +2741,7 @@ class SocialMediaExtractor(private val context: Context) {
                             }
                             val smooth = SocialUrlClassifier.computeWindowSpeedBps(speedWindow.toList(), smoothedSpeed.get())
                             smoothedSpeed.set(smooth)
-                            val total = exactCombinedTotal?.coerceAtLeast(currentBytes)
+                            val total = resolveCombinedTotal()
                             val pctRaw = if (total != null && total > 0L) {
                                 ((currentBytes.toFloat() / total.toFloat()) * 100f).coerceIn(0f, 99f)
                             } else {
@@ -2703,7 +2779,8 @@ class SocialMediaExtractor(private val context: Context) {
                                     proxyConfig = proxyConfig,
                                     isCancelled = isCancelled,
                                     onDeltaBytes = { transferred.addAndGet(it) },
-                                    onResetBytes = { drop -> transferred.updateAndGet { cur -> (cur - drop).coerceAtLeast(0L) } }
+                                    onResetBytes = { drop -> transferred.updateAndGet { cur -> (cur - drop).coerceAtLeast(0L) } },
+                                    onTotalSizeDiscovered = { sz -> if (sz > 0L) videoTotalRef.set(sz) }
                                 )
                             }
                         }
@@ -2721,7 +2798,8 @@ class SocialMediaExtractor(private val context: Context) {
                                     proxyConfig = proxyConfig,
                                     isCancelled = isCancelled,
                                     onDeltaBytes = { transferred.addAndGet(it) },
-                                    onResetBytes = { drop -> transferred.updateAndGet { cur -> (cur - drop).coerceAtLeast(0L) } }
+                                    onResetBytes = { drop -> transferred.updateAndGet { cur -> (cur - drop).coerceAtLeast(0L) } },
+                                    onTotalSizeDiscovered = { sz -> if (sz > 0L) audioTotalRef.set(sz) }
                                 )
                             }
                         }
@@ -2733,7 +2811,7 @@ class SocialMediaExtractor(private val context: Context) {
 
                 if (isCancelled()) throw CancellationException("Direct fast download canceled")
 
-                val doneTotal = transferred.get().takeIf { it > 0L } ?: exactCombinedTotal
+                val doneTotal = resolveCombinedTotal() ?: transferred.get().takeIf { it > 0L }
                 if (doneTotal != null && doneTotal > 0L) {
                     onProgress(99f, (doneTotal * 99L) / 100L, doneTotal, 0L, 0L)
                 }
@@ -2905,7 +2983,9 @@ class SocialMediaExtractor(private val context: Context) {
                 addOption("--no-mtime")
                 addOption("--retries", "3")
                 addOption("--concurrent-fragments", conns.toString())
-                addOption("--http-chunk-size", "10M")
+                if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
+                    addOption("--http-chunk-size", "10M")
+                }
                 if (useAria2c) {
                     addOption("--downloader", "libaria2c.so")
                     addOption("--downloader-args", SocialUrlClassifier.buildAria2cDownloaderArgs(conns))
@@ -2951,9 +3031,12 @@ class SocialMediaExtractor(private val context: Context) {
             }
 
             val startNow = SystemClock.elapsedRealtime()
+            val initialBytes = getWorkDirBytes(workDir)
+            val speedLock = Any()
+            val diskSpeedWindow = ArrayDeque<Pair<Long, Long>>().apply { addLast(startNow to initialBytes) }
             val lastCallbackAt = AtomicLong(startNow)
             val lastTickAt = AtomicLong(startNow)
-            val lastTickBytes = AtomicLong(getWorkDirBytes(workDir))
+            val lastTickBytes = AtomicLong(initialBytes)
             val smoothedSpeedRef = AtomicLong(0L)
             val lastPctRef = AtomicReference(0f)
             val lastEtaRef = AtomicReference<Long?>(null)
@@ -2976,14 +3059,29 @@ class SocialMediaExtractor(private val context: Context) {
                                 diskActivePart = activePartBytes
                             )
                             if (reportedBytes <= 0L) continue
-                            val dt = (now - lastTickAt.get()).coerceAtLeast(1L)
-                            val delta = (reportedBytes - lastTickBytes.get()).coerceAtLeast(0L)
-                            lastTickAt.set(now)
-                            lastTickBytes.set(reportedBytes)
-                            val rawSample = (delta * 1000L) / dt
-                            val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
-                            smoothedSpeedRef.set(smoothed)
-                            onProgress(lastPctRef.get(), reportedBytes, totalHint, smoothed, lastEtaRef.get())
+                            val smoothed = synchronized(speedLock) {
+                                if (now - lastCallbackAt.get() < 750L) return@synchronized null
+                                val dt = now - lastTickAt.get()
+                                if (dt < 400L) return@synchronized null
+                                val delta = (reportedBytes - lastTickBytes.get()).coerceAtLeast(0L)
+                                val nextSpeed = if (SocialUrlClassifier.isSuspiciousDiskSpeedJump(delta, dt, smoothedSpeedRef.get())) {
+                                    diskSpeedWindow.clear()
+                                    diskSpeedWindow.addLast(now to reportedBytes)
+                                    smoothedSpeedRef.get()
+                                } else {
+                                    diskSpeedWindow.addLast(now to reportedBytes)
+                                    while (diskSpeedWindow.size > 2 && (now - diskSpeedWindow.first.first) > 2_500L) {
+                                        diskSpeedWindow.removeFirst()
+                                    }
+                                    SocialUrlClassifier.computeWindowSpeedBps(diskSpeedWindow.toList(), smoothedSpeedRef.get())
+                                }
+                                lastTickAt.set(now)
+                                lastTickBytes.set(reportedBytes)
+                                smoothedSpeedRef.set(nextSpeed)
+                                nextSpeed
+                            } ?: continue
+                            val reportedPct = if (totalHint != null && totalHint > 0L) lastPctRef.get() else 0f
+                            onProgress(reportedPct, reportedBytes, totalHint, smoothed, lastEtaRef.get())
                         }
                     }
                     try {
@@ -2991,7 +3089,8 @@ class SocialMediaExtractor(private val context: Context) {
                             val rawLine = line.orEmpty().trim()
                             val lowerLine = rawLine.lowercase(Locale.ROOT)
                             if (lowerLine.startsWith("[download] destination:")) {
-                                progressTracker.onNewStreamDestination()
+                                val destPath = rawLine.substringAfter(':', "").trim()
+                                progressTracker.onNewStreamDestination(destPath)
                                 return@execute
                             }
                             if (lowerLine.startsWith("[merger]") ||
@@ -3022,25 +3121,35 @@ class SocialMediaExtractor(private val context: Context) {
                             val clampedPct = if (combinedTotalHint != null && combinedTotalHint > 0L) {
                                 ((reportedBytes.toFloat() / combinedTotalHint.toFloat()) * 100f).coerceIn(0f, 99f)
                             } else {
-                                progress.coerceIn(0f, 99f)
+                                0f
                             }
                             val cleanEta = SocialUrlClassifier.parseEtaSecondsFromProgressLine(rawLine)
                                 ?: etaInSeconds.takeIf { it > 0L }
                             lastPctRef.set(clampedPct)
                             lastEtaRef.set(cleanEta)
-                            val dt = now - lastTickAt.get()
-                            if (dt >= 500L) {
+                            val smoothedToEmit = synchronized(speedLock) {
+                                val dt = now - lastTickAt.get()
+                                if (dt < 500L) return@synchronized null
                                 val rawSample = parsedLineSpeed ?: run {
                                     val delta = (reportedBytes - lastTickBytes.get()).coerceAtLeast(0L)
-                                    (delta * 1000L) / dt.coerceAtLeast(1L)
+                                    if (SocialUrlClassifier.isSuspiciousDiskSpeedJump(delta, dt, smoothedSpeedRef.get())) {
+                                        smoothedSpeedRef.get()
+                                    } else {
+                                        (delta * 1000L) / dt.coerceAtLeast(1L)
+                                    }
                                 }
                                 val smoothed = SocialUrlClassifier.smoothSpeedBps(smoothedSpeedRef.get(), rawSample)
                                 smoothedSpeedRef.set(smoothed)
                                 lastCallbackAt.set(now)
                                 lastTickAt.set(now)
                                 lastTickBytes.set(reportedBytes)
+                                diskSpeedWindow.clear()
+                                diskSpeedWindow.addLast(now to reportedBytes)
+                                smoothed
+                            }
+                            if (smoothedToEmit != null) {
                                 runBlocking {
-                                    onProgress(clampedPct, reportedBytes, combinedTotalHint, smoothed, cleanEta)
+                                    onProgress(clampedPct, reportedBytes, combinedTotalHint, smoothedToEmit, cleanEta)
                                 }
                             }
                         }
@@ -3073,7 +3182,7 @@ class SocialMediaExtractor(private val context: Context) {
                         it.contains("aria2c") || it.contains("external downloader")
                     } == true
                     if (isAriaErr) {
-                        clearTransientFiles(includeParts = false)
+                        clearTransientFiles(includeParts = true)
                         try {
                             runAttempt(infoJsonFile = cachedInfoFile, forceIpv4 = true, useAria2c = false)
                             cachedInfoFile.let {}
@@ -3109,7 +3218,7 @@ class SocialMediaExtractor(private val context: Context) {
                 it.contains("aria2c") || it.contains("external downloader")
             } == true
             if (isAriaErr) {
-                clearTransientFiles(includeParts = false)
+                clearTransientFiles(includeParts = true)
             }
             if (isCancelled()) throw CancellationException("Download paused or canceled")
             try {
@@ -3282,7 +3391,7 @@ class SocialMediaExtractor(private val context: Context) {
         return runCatching {
             val st = Os.stat(file.absolutePath)
             val allocated = st.st_blocks * 512L
-            if (allocated > 0L) minOf(file.length(), allocated) else file.length()
+            minOf(file.length(), allocated).coerceAtLeast(0L)
         }.getOrElse { file.length() }
     }
 

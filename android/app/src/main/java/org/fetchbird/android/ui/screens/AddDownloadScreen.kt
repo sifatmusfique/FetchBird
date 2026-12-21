@@ -158,6 +158,7 @@ fun AddDownloadScreen(
             } ?: ""
         )
     }
+    var filenameEditedByUser by remember { mutableStateOf(false) }
     var workerSlider by remember { mutableFloatStateOf(settingsState.defaultThreadsPerTask.coerceIn(1, 16).toFloat()) }
     var workerSliderEdited by remember { mutableStateOf(false) }
     var verifyChecksum by remember { mutableStateOf(false) }
@@ -232,7 +233,7 @@ fun AddDownloadScreen(
             try {
                 onProbeUrl(cleanUrl).onSuccess { meta ->
                     probed = meta
-                    if (meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch") {
+                    if (!filenameEditedByUser || meta.isSocialMedia || filename.isBlank() || filename.endsWith(".bin") || filename == "watch" || filename == "download") {
                         filename = meta.suggestedFilename
                     }
                 }.onFailure { err ->
@@ -292,6 +293,7 @@ fun AddDownloadScreen(
                             onClick = {
                                 urlText = ""
                                 filename = ""
+                                filenameEditedByUser = false
                                 probed = null
                                 probeError = null
                             },
@@ -344,6 +346,7 @@ fun AddDownloadScreen(
                                         } else {
                                             FormatUtils.extractFilenameFromUrl(clip)
                                         }
+                                        filenameEditedByUser = false
                                         runProbe(clip)
                                     }
                                 },
@@ -395,6 +398,7 @@ fun AddDownloadScreen(
                                             } else {
                                                 FormatUtils.extractFilenameFromUrl(cleaned)
                                             }
+                                            filenameEditedByUser = false
                                         }
                                     },
                                     singleLine = true,
@@ -498,6 +502,7 @@ fun AddDownloadScreen(
                                         .clickable {
                                             urlText = presetUrl
                                             filename = FormatUtils.extractFilenameFromUrl(presetUrl)
+                                            filenameEditedByUser = false
                                             runProbe(presetUrl)
                                         }
                                 ) {
@@ -747,7 +752,10 @@ fun AddDownloadScreen(
                                     }
                                     BasicTextField(
                                         value = filename,
-                                        onValueChange = { filename = it },
+                                        onValueChange = {
+                                            filenameEditedByUser = true
+                                            filename = it
+                                        },
                                         singleLine = true,
                                         textStyle = FetchbirdType.ItemTitle.copy(color = FetchbirdTokens.OnSurface),
                                         cursorBrush = SolidColor(FetchbirdTokens.Primary),
@@ -796,8 +804,10 @@ fun AddDownloadScreen(
                                                     .clickable {
                                                         val targetList = if (isAudioTab) audioOptions else videoOptions
                                                         val nextOpt = targetList.firstOrNull() ?: return@clickable
-                                                        val baseName = filename.substringBeforeLast('.').ifBlank { "media" }
-                                                        filename = "$baseName.${nextOpt.ext}"
+                                                        filename = SocialUrlClassifier.normalizeMediaFilename(
+                                                            filename.ifBlank { "media" },
+                                                            nextOpt.ext
+                                                        )
                                                         probed = probed?.copy(
                                                             selectedFormatId = nextOpt.id,
                                                             contentLength = nextOpt.approxSizeBytes ?: probed?.contentLength
@@ -830,8 +840,10 @@ fun AddDownloadScreen(
                                                 .heightIn(min = 40.dp)
                                                 .clip(FetchBirdShapes.Chip)
                                                 .clickable {
-                                                    val baseName = filename.substringBeforeLast('.').ifBlank { "media" }
-                                                    filename = "$baseName.${opt.ext}"
+                                                    filename = SocialUrlClassifier.normalizeMediaFilename(
+                                                        filename.ifBlank { "media" },
+                                                        opt.ext
+                                                    )
                                                     probed = probed?.copy(
                                                         selectedFormatId = opt.id,
                                                         contentLength = opt.approxSizeBytes ?: probed?.contentLength

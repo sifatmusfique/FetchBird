@@ -171,6 +171,7 @@ class TransferEngine(
     private val probeCache = ConcurrentHashMap<String, CachedProbe>()
     private val inFlightProbes = ConcurrentHashMap<String, Deferred<Result<ProbeMetadata>>>()
     private val hostFallbackUserAgents = ConcurrentHashMap<String, String>()
+    private val transientHostCookies = ConcurrentHashMap<String, MutableMap<String, String>>()
     private val socialExtractor = SocialMediaExtractor(context)
     private val torrentEngine = TorrentEngine(context)
     private val liveTelemetry = MutableStateFlow<Map<String, LiveTaskTelemetry>>(emptyMap())
@@ -549,30 +550,42 @@ class TransferEngine(
                     )
                 }
                 val startNs = System.nanoTime()
-                val reqHeaders = buildHeadersForUrl(trimmed, overrideHeaders)
+                val initialProbeUrl = GoogleDriveUrlResolver.buildDirectDownloadUrl(trimmed) ?: trimmed
+                val reqHeaders = buildHeadersForUrl(initialProbeUrl, overrideHeaders)
                 val origHost = runCatching { URI(trimmed).host?.lowercase() }.getOrNull()
+                val initialHost = runCatching { URI(initialProbeUrl).host?.lowercase() }.getOrNull()
                 val hasCustomUa = overrideHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) } ||
                     _customHeaders.value.any {
                         it.name.equals("User-Agent", ignoreCase = true) &&
-                            (!it.originLocked || it.host.equals(origHost, ignoreCase = true) || it.host == "*")
+                            (!it.originLocked ||
+                                it.host.equals(origHost, ignoreCase = true) ||
+                                it.host.equals(initialHost, ignoreCase = true) ||
+                                it.host == "*")
                     }
 
-                suspend fun runHttpProbe(headersForProbe: Map<String, String>): RawHttpProbe {
+                suspend fun runHttpProbe(targetUrl: String, headersForProbe: Map<String, String>): RawHttpProbe {
+                    val headHeaders = headersForProbe.toMutableMap().apply {
+                        put("Accept-Encoding", "identity")
+                    }
                     val headResp = try {
-                        executeWithSafeRedirects(trimmed, "HEAD", headersForProbe)
+                        executeWithSafeRedirects(targetUrl, "HEAD", headHeaders)
                     } catch (c: CancellationException) {
                         throw c
                     } catch (_: Throwable) {
                         null
                     }
-                    var finalUrl = headResp?.finalUrl ?: trimmed
+                    val headSucceeded = headResp != null && headResp.statusCode in 200..299
+                    if (headResp != null && (GoogleDriveUrlResolver.isGoogleDriveUrl(targetUrl) || GoogleDriveUrlResolver.isGoogleDriveUrl(headResp.finalUrl))) {
+                        storeTransientCookies(headResp.finalUrl, headResp.setCookies)
+                    }
+                    var finalUrl = if (headSucceeded) (headResp?.finalUrl ?: targetUrl) else targetUrl
                     var status = headResp?.statusCode ?: -1
-                    var contentLength = headResp?.contentLength
-                    val acceptRanges = headResp?.acceptRanges
-                    var etag = headResp?.etag
-                    var lastModified = headResp?.lastModified
-                    var contentType = headResp?.contentType
-                    var contentDisposition = headResp?.contentDisposition
+                    var contentLength = if (headSucceeded) headResp?.contentLength else null
+                    var acceptRanges = if (headSucceeded) headResp?.acceptRanges else null
+                    var etag = if (headSucceeded) headResp?.etag else null
+                    var lastModified = if (headSucceeded) headResp?.lastModified else null
+                    var contentType = if (headSucceeded) headResp?.contentType else null
+                    var contentDisposition = if (headSucceeded) headResp?.contentDisposition else null
                     var authHeader = headResp?.wwwAuthenticate
                     headResp?.disconnect()
 
@@ -594,20 +607,46 @@ class TransferEngine(
                             executeWithSafeRedirects(finalUrl, "GET", rangeHeaders)
                         }
                         if (getResp != null) {
+                            if (GoogleDriveUrlResolver.isGoogleDriveUrl(targetUrl) || GoogleDriveUrlResolver.isGoogleDriveUrl(getResp.finalUrl)) {
+                                storeTransientCookies(getResp.finalUrl, getResp.setCookies)
+                            }
+                            val getSucceeded = getResp.statusCode in 200..299
                             finalUrl = getResp.finalUrl
                             status = getResp.statusCode
                             if (status == 206) {
                                 rangeVerified = true
                                 val rangeTotal = parseContentRangeTotal(getResp.contentRange)
-                                if (rangeTotal != null) contentLength = rangeTotal
-                            } else if (contentLength == null && getResp.contentLength != null) {
+                                if (rangeTotal != null) {
+                                    contentLength = rangeTotal
+                                } else if (!headSucceeded) {
+                                    contentLength = null
+                                }
+                            } else if (getSucceeded && (!headSucceeded || contentLength == null) && getResp.contentLength != null) {
                                 contentLength = getResp.contentLength
                             }
-                            if (etag == null) etag = getResp.etag
-                            if (lastModified == null) lastModified = getResp.lastModified
-                            if (contentType == null) contentType = getResp.contentType
-                            if (contentDisposition == null) contentDisposition = getResp.contentDisposition
-                            if (authHeader == null) authHeader = getResp.wwwAuthenticate
+                            if (!headSucceeded && getSucceeded) {
+                                acceptRanges = getResp.acceptRanges
+                                etag = getResp.etag
+                                lastModified = getResp.lastModified
+                                contentType = getResp.contentType
+                                contentDisposition = getResp.contentDisposition
+                                authHeader = getResp.wwwAuthenticate
+                            } else {
+                                if (acceptRanges == null && getSucceeded) acceptRanges = getResp.acceptRanges
+                                if (etag == null) etag = getResp.etag
+                                if (lastModified == null) lastModified = getResp.lastModified
+                                if (getSucceeded && getResp.contentType != null && (contentType == null || contentType.contains("text/html", ignoreCase = true))) {
+                                    contentType = getResp.contentType
+                                } else if (contentType == null) {
+                                    contentType = getResp.contentType
+                                }
+                                if (getSucceeded && getResp.contentDisposition != null && contentDisposition == null) {
+                                    contentDisposition = getResp.contentDisposition
+                                } else if (contentDisposition == null) {
+                                    contentDisposition = getResp.contentDisposition
+                                }
+                                if (authHeader == null) authHeader = getResp.wwwAuthenticate
+                            }
                             getResp.disconnect()
                         }
                     }
@@ -629,7 +668,7 @@ class TransferEngine(
                 var primaryProbe: RawHttpProbe? = null
                 var primaryErr: Throwable? = null
                 try {
-                    primaryProbe = runHttpProbe(reqHeaders)
+                    primaryProbe = runHttpProbe(initialProbeUrl, reqHeaders)
                 } catch (c: CancellationException) {
                     throw c
                 } catch (ioe: IOException) {
@@ -637,6 +676,7 @@ class TransferEngine(
                 }
 
                 var resolvedProbe = primaryProbe
+                var usedNativeUaFallback = false
                 if (TransferResumePlanner.shouldRetryWithNativeUserAgent(
                         hasCustomUserAgent = hasCustomUa,
                         currentUserAgent = reqHeaders["User-Agent"],
@@ -649,7 +689,7 @@ class TransferEngine(
                         put("User-Agent", TransferResumePlanner.NATIVE_CLIENT_UA)
                     }
                     val retried = try {
-                        runHttpProbe(retryHeaders)
+                        runHttpProbe(initialProbeUrl, retryHeaders)
                     } catch (c: CancellationException) {
                         throw c
                     } catch (_: Throwable) {
@@ -657,7 +697,9 @@ class TransferEngine(
                     }
                     if (retried != null && retried.status in 200..299) {
                         resolvedProbe = retried
+                        usedNativeUaFallback = true
                         origHost?.let { hostFallbackUserAgents[it] = TransferResumePlanner.NATIVE_CLIENT_UA }
+                        initialHost?.let { hostFallbackUserAgents[it] = TransferResumePlanner.NATIVE_CLIENT_UA }
                         runCatching { URI(retried.finalUrl).host?.lowercase() }
                             .getOrNull()
                             ?.let { hostFallbackUserAgents[it] = TransferResumePlanner.NATIVE_CLIENT_UA }
@@ -668,13 +710,64 @@ class TransferEngine(
                 var finalUrl = probe.finalUrl
                 var status = probe.status
                 var contentLength = probe.contentLength
-                val acceptRanges = probe.acceptRanges
-                val rangeVerified = probe.rangeVerified
+                var acceptRanges = probe.acceptRanges
+                var rangeVerified = probe.rangeVerified
                 var etag = probe.etag
                 var lastModified = probe.lastModified
                 var contentType = probe.contentType
                 var contentDisposition = probe.contentDisposition
                 var authHeader = probe.authHeader
+
+                // Resolve Google Drive virus-scan interstitial HTML directly before any yt-dlp fallback
+                if ((GoogleDriveUrlResolver.isGoogleDriveUrl(trimmed) || GoogleDriveUrlResolver.isGoogleDriveUrl(finalUrl)) &&
+                    status in 200..299 &&
+                    contentType?.contains("text/html", ignoreCase = true) == true
+                ) {
+                    val htmlHeaders = buildHeadersForUrl(finalUrl, overrideHeaders).toMutableMap().apply {
+                        val activeUa = if (usedNativeUaFallback) TransferResumePlanner.NATIVE_CLIENT_UA else reqHeaders["User-Agent"]
+                        if (!hasCustomUa && !activeUa.isNullOrBlank()) {
+                            put("User-Agent", activeUa)
+                        }
+                        put("Accept-Encoding", "identity")
+                    }
+                    val confirmUrl = runCatching {
+                        val htmlResp = executeWithSafeRedirects(finalUrl, "GET", htmlHeaders)
+                        try {
+                            storeTransientCookies(htmlResp.finalUrl, htmlResp.setCookies)
+                            val htmlBody = readLimitedUtf8(htmlResp.stream, maxBytes = 256 * 1024)
+                            GoogleDriveUrlResolver.extractConfirmDownloadUrl(htmlBody, htmlResp.finalUrl)
+                        } finally {
+                            htmlResp.disconnect()
+                        }
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+
+                    if (!confirmUrl.isNullOrBlank()) {
+                        val confirmHeaders = buildHeadersForUrl(confirmUrl, overrideHeaders).toMutableMap().apply {
+                            val activeUa = if (usedNativeUaFallback) TransferResumePlanner.NATIVE_CLIENT_UA else reqHeaders["User-Agent"]
+                            if (!hasCustomUa && !activeUa.isNullOrBlank()) {
+                                put("User-Agent", activeUa)
+                            }
+                        }
+                        val confirmedProbe = runCatching { runHttpProbe(confirmUrl, confirmHeaders) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()
+                        if (confirmedProbe != null &&
+                            confirmedProbe.status in 200..299 &&
+                            confirmedProbe.contentType?.contains("text/html", ignoreCase = true) != true
+                        ) {
+                            finalUrl = confirmedProbe.finalUrl
+                            status = confirmedProbe.status
+                            contentLength = confirmedProbe.contentLength
+                            acceptRanges = confirmedProbe.acceptRanges
+                            rangeVerified = confirmedProbe.rangeVerified
+                            etag = confirmedProbe.etag
+                            lastModified = confirmedProbe.lastModified
+                            contentType = confirmedProbe.contentType
+                            contentDisposition = confirmedProbe.contentDisposition
+                            authHeader = confirmedProbe.authHeader
+                        }
+                    }
+                }
 
                 // Fallback to universal yt-dlp extractor if URL returned an HTML webpage instead of a direct media binary
                 if (status in 200..299 && contentType?.contains("text/html", ignoreCase = true) == true) {
@@ -787,9 +880,7 @@ class TransferEngine(
         val isSocial = !isTorrent && (probed?.isSocialMedia == true || SocialUrlClassifier.isSocialMediaUrl(cleanSourceUrl))
         val formatOption = if (isSocial) SocialUrlClassifier.resolveFormatOption(probed?.selectedFormatId) else null
         val normalizedName = if (formatOption != null) {
-            val base = displayName.substringBeforeLast('.').ifBlank { displayName }
-            if (displayName.endsWith(".${formatOption.ext}", ignoreCase = true)) displayName
-            else "$base.${formatOption.ext}"
+            SocialUrlClassifier.normalizeMediaFilename(displayName, formatOption.ext)
         } else {
             displayName
         }
@@ -1536,7 +1627,13 @@ class TransferEngine(
                 logEvent(downloadId, entity.displayName, EventLevel.WARN, "HTTP/TLS", "ETAG_MISMATCH_RESTART", "Remote validator changed (${entity.etag ?: entity.expectedBytes} -> ${meta.etag ?: totalBytes}). Restarting cleanly.")
             }
 
+            val resolvedDisplayName = if (TransferResumePlanner.shouldReplaceGenericDisplayName(entity.displayName, meta.suggestedFilename)) {
+                meta.suggestedFilename
+            } else {
+                entity.displayName
+            }
             val updatedEntity = entity.copy(
+                displayName = resolvedDisplayName,
                 expectedBytes = totalBytes,
                 etag = meta.etag ?: entity.etag,
                 lastModified = meta.lastModified ?: entity.lastModified,
@@ -1921,6 +2018,11 @@ class TransferEngine(
                             throw err
                         }
                     } else {
+                        if (resp.contentType?.contains("text/html", ignoreCase = true) == true &&
+                            entity.contentType?.contains("text/html", ignoreCase = true) != true
+                        ) {
+                            throw IllegalStateException("Remote server returned HTML page instead of file data (link or confirmation may have expired)")
+                        }
                         val rawStream = resp.stream ?: throw IllegalStateException("Empty response stream")
                         BufferedInputStream(rawStream, 256 * 1024).use { stream ->
                             RandomAccessFile(stagingFile, "rw").use { raf ->
@@ -1957,6 +2059,9 @@ class TransferEngine(
                                 }
                                 runCatching { raf.fd.sync() }
                             }
+                        }
+                        if (!cancelFlag.get() && cursor <= activeSeg.endByte.get()) {
+                            throw IOException("Premature EOF on segment #${activeSeg.segmentIndex} at $cursor/${activeSeg.endByte.get()}")
                         }
                         lastError = null
                     }
@@ -2059,9 +2164,16 @@ class TransferEngine(
             if (resp.statusCode !in 200..299) {
                 throw IllegalStateException("HTTP ${resp.statusCode}")
             }
+            if (resp.contentType?.contains("text/html", ignoreCase = true) == true &&
+                entity.contentType?.contains("text/html", ignoreCase = true) != true
+            ) {
+                throw IllegalStateException("Remote server returned HTML page instead of file data (link or confirmation may have expired)")
+            }
             val append = resp.statusCode == 206 && existingOffset > 0L
             cursor = if (append) existingOffset else 0L
-            resolvedTotal = totalBytes ?: resp.contentLength?.let { if (append) it + existingOffset else it }
+            resolvedTotal = totalBytes
+                ?: parseContentRangeTotal(resp.contentRange)
+                ?: resp.contentLength?.let { if (append) it + existingOffset else it }
             downloadDao.updateProgress(entity.id, cursor, resolvedTotal)
             val rawStream = resp.stream ?: throw IllegalStateException("Empty stream")
 
@@ -2123,7 +2235,8 @@ class TransferEngine(
             unregisterConnection(entity.id, resp)
             resp.disconnect()
             withContext(NonCancellable) {
-                downloadDao.updateProgress(entity.id, cursor, resolvedTotal ?: cursor)
+                val persistedTotal = if (cancelFlag.get()) resolvedTotal else (resolvedTotal ?: cursor)
+                downloadDao.updateProgress(entity.id, cursor, persistedTotal)
                 segmentDao.updateProgress(seg.id, cursor, if (cancelFlag.get()) "PAUSED" else "VERIFIED")
             }
         }
@@ -2141,8 +2254,7 @@ class TransferEngine(
             entity.displayName == "watch" ||
             entity.displayName == "video"
         val resolvedName = if (hasGenericName) meta.suggestedFilename else entity.displayName
-        val baseName = resolvedName.substringBeforeLast('.').ifBlank { resolvedName }
-        val normalizedName = if (resolvedName.endsWith(".${formatOption.ext}", true)) resolvedName else "$baseName.${formatOption.ext}"
+        val normalizedName = SocialUrlClassifier.normalizeMediaFilename(resolvedName, formatOption.ext)
         val expectedSize = meta.formatOptions.firstOrNull { it.id == formatOption.id }?.approxSizeBytes
             ?: entity.expectedBytes
             ?: meta.contentLength
@@ -2170,6 +2282,7 @@ class TransferEngine(
         val workDir = File(stagingDir, "yt_${updatedEntity.id}")
         val stagingFile = File(stagingDir, updatedEntity.stagingKey)
         var peak = 0L
+        var sampleCount = 0
         var resolvedTotal = expectedSize
         val initialDiskBytes = socialExtractor.getWorkDirBytes(workDir)
         var maxFraction = if (initialDiskBytes > 0L && expectedSize != null && expectedSize > 0L) {
@@ -2199,17 +2312,18 @@ class TransferEngine(
                 isCancelled = { cancelFlag.get() }
             ) { pct, bytesWritten, totalBytesHint, speedBps, etaSec ->
                 if (cancelFlag.get()) return@downloadMedia
-                if (speedBps > peak) peak = speedBps
+                sampleCount++
+                if (sampleCount >= 2 && speedBps > peak) peak = speedBps
                 if (history.size >= 60) history.removeFirst()
                 history.addLast(speedBps)
                 if (totalBytesHint != null && totalBytesHint > 0L) {
                     resolvedTotal = if (maxFraction == 0f) {
-                        maxOf(totalBytesHint, bytesWritten)
+                        totalBytesHint
                     } else {
-                        maxOf(resolvedTotal ?: 0L, totalBytesHint, bytesWritten)
+                        maxOf(resolvedTotal ?: 0L, totalBytesHint)
                     }
-                } else if (resolvedTotal == null && pct > 1f && bytesWritten > 0L) {
-                    resolvedTotal = ((bytesWritten.toDouble() / pct) * 100.0).toLong().coerceAtLeast(bytesWritten)
+                } else if (resolvedTotal != null && bytesWritten > resolvedTotal!!) {
+                    resolvedTotal = null
                 }
                 val cappedBytes = resolvedTotal?.let { tot ->
                     val rawFrac = (bytesWritten.toFloat() / tot.toFloat()).coerceIn(0f, 0.99f)
@@ -2244,7 +2358,7 @@ class TransferEngine(
                     } else {
                         downloadDao.getById(updatedEntity.id)?.downloadedBytes ?: updatedEntity.downloadedBytes
                     }
-                    downloadDao.updateProgress(updatedEntity.id, preservedBytes, resolvedTotal ?: expectedSize)
+                    downloadDao.updateProgress(updatedEntity.id, preservedBytes, resolvedTotal)
                     downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
                 }
                 return
@@ -2260,7 +2374,7 @@ class TransferEngine(
                 } else {
                     downloadDao.getById(updatedEntity.id)?.downloadedBytes ?: updatedEntity.downloadedBytes
                 }
-                downloadDao.updateProgress(updatedEntity.id, preservedBytes, resolvedTotal ?: expectedSize)
+                downloadDao.updateProgress(updatedEntity.id, preservedBytes, resolvedTotal)
                 downloadDao.updateState(updatedEntity.id, DownloadStatus.PAUSED.name)
             }
             return
@@ -2272,11 +2386,7 @@ class TransferEngine(
             produced.copyTo(stagingFile, overwrite = true)
         }
         val finalExt = produced.extension.lowercase().takeIf { it.isNotBlank() } ?: formatOption.ext
-        val finalName = if (normalizedName.endsWith(".$finalExt", true)) {
-            normalizedName
-        } else {
-            "${normalizedName.substringBeforeLast('.')}.$finalExt"
-        }
+        val finalName = SocialUrlClassifier.normalizeMediaFilename(normalizedName, finalExt)
         val finalMime = when (finalExt) {
             "mp3" -> "audio/mpeg"
             "m4a", "opus", "aac", "ogg" -> "audio/mp4"
@@ -3165,12 +3275,50 @@ class TransferEngine(
                     ?.takeIf { it.isNotEmpty() }
                     ?.let { cookieParts.add(it) }
             }
+            transientHostCookies[host]?.takeIf { it.isNotEmpty() }?.let { sessionCookies ->
+                val existingNames = HashSet<String>()
+                for (part in cookieParts) {
+                    for (pair in part.split(';')) {
+                        val name = pair.substringBefore('=').trim()
+                        if (name.isNotEmpty()) existingNames.add(name)
+                    }
+                }
+                val extras = sessionCookies.entries
+                    .filter { (k, _) -> k !in existingNames }
+                    .map { (k, v) -> "$k=$v" }
+                if (extras.isNotEmpty()) {
+                    cookieParts.add(extras.joinToString("; "))
+                }
+            }
             if (cookieParts.isNotEmpty()) {
                 result["Cookie"] = cookieParts.joinToString("; ")
             }
         }
         result.putAll(overrides)
         return result
+    }
+
+    private fun storeTransientCookies(url: String, setCookies: List<String>) {
+        if (setCookies.isEmpty()) return
+        val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return
+        val parsed = GoogleDriveUrlResolver.parseSetCookiePairs(setCookies)
+        if (parsed.isEmpty()) return
+        val bucket = transientHostCookies.computeIfAbsent(host) { ConcurrentHashMap() }
+        bucket.putAll(parsed)
+    }
+
+    private fun readLimitedUtf8(stream: InputStream?, maxBytes: Int): String {
+        if (stream == null || maxBytes <= 0) return ""
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var remaining = maxBytes
+        while (remaining > 0) {
+            val read = stream.read(buf, 0, minOf(buf.size, remaining))
+            if (read <= 0) break
+            out.write(buf, 0, read)
+            remaining -= read
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private data class HttpResp(
@@ -3185,6 +3333,7 @@ class TransferEngine(
         val contentDisposition: String?,
         val wwwAuthenticate: String?,
         val retryAfterSeconds: Long? = null,
+        val setCookies: List<String> = emptyList(),
         val stream: InputStream?,
         private val conn: HttpURLConnection
     ) {
@@ -3241,6 +3390,10 @@ class TransferEngine(
 
                 val lenHeader = conn.getHeaderField("Content-Length")?.toLongOrNull()
                     ?: conn.contentLengthLong.takeIf { it >= 0 }
+                val setCookies = conn.headerFields?.entries
+                    ?.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
+                    ?.value
+                    .orEmpty()
 
                 return HttpResp(
                     finalUrl = currentUrl,
@@ -3254,6 +3407,7 @@ class TransferEngine(
                     contentDisposition = conn.getHeaderField("Content-Disposition"),
                     wwwAuthenticate = conn.getHeaderField("WWW-Authenticate"),
                     retryAfterSeconds = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull(),
+                    setCookies = setCookies,
                     stream = stream,
                     conn = conn
                 )
@@ -3482,7 +3636,7 @@ internal object TransferResumePlanner {
 
     const val DEFAULT_BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
-    const val NATIVE_CLIENT_UA = "FetchBird/1.0.0 (Android)"
+    const val NATIVE_CLIENT_UA = "FetchBird/1.1.0 (Android)"
 
     fun shouldRunRangeGetProbe(headStatus: Int?): Boolean =
         headStatus == null || headStatus in 200..299 || headStatus == 400 || headStatus == 403 || headStatus == 405 || headStatus == 501
@@ -3508,5 +3662,32 @@ internal object TransferResumePlanner {
         val base = (2_000L shl attempt.coerceIn(1, 4)).coerceAtMost(30_000L)
         val jitter = ((segmentIndex.coerceAtLeast(0) % 8) * 250L)
         return (base + jitter).coerceAtLeast(1_000L)
+    }
+
+    private val genericBaseNames = setOf("download", "uc", "open", "view", "watch", "file", "video")
+    private val genericDownloadBinRegex = Regex("""^download_\d+\.bin$""", RegexOption.IGNORE_CASE)
+
+    fun isGenericDisplayName(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return true
+        val lower = trimmed.lowercase()
+        return lower in genericBaseNames || genericDownloadBinRegex.matches(lower)
+    }
+
+    fun shouldReplaceGenericDisplayName(currentName: String, suggestedName: String): Boolean {
+        val suggested = suggestedName.trim()
+        if (suggested.isEmpty() || isGenericDisplayName(suggested)) return false
+        val current = currentName.trim()
+        if (isGenericDisplayName(current)) return true
+        val currentHasExt = hasFileExtension(current)
+        val suggestedHasExt = hasFileExtension(suggested)
+        return !currentHasExt && suggestedHasExt && !suggested.endsWith(".bin", ignoreCase = true)
+    }
+
+    private fun hasFileExtension(name: String): Boolean {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot >= name.length - 1) return false
+        val ext = name.substring(dot + 1)
+        return ext.length in 1..10 && ext.all { it.isLetterOrDigit() }
     }
 }

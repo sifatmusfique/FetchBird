@@ -911,7 +911,7 @@ private fun DownloadTransferCard(
     val sizeLabel = remember(item.status, item.downloadedBytes, item.totalBytes) {
         if (item.status == DownloadStatus.COMPLETED) {
             FormatUtils.formatBytes(item.totalBytes ?: item.downloadedBytes)
-        } else if (item.totalBytes != null) {
+        } else if (item.totalBytes != null && item.totalBytes > 0L) {
             "${FormatUtils.formatBytes(item.downloadedBytes)} / ${FormatUtils.formatBytes(item.totalBytes)}"
         } else {
             FormatUtils.formatBytes(item.downloadedBytes)
@@ -1170,26 +1170,38 @@ private fun DownloadTransferCard(
             }
 
             // Progress bar & live metrics for non-completed or in-progress transfers
+            val hasKnownTotal = item.totalBytes != null && item.totalBytes > 0L
             if (item.status != DownloadStatus.COMPLETED && item.status != DownloadStatus.CANCELED) {
-                val animatedProgress by animateFloatAsState(
-                    targetValue = item.progressFraction.coerceIn(0f, 1f),
-                    animationSpec = tween(durationMillis = 360, easing = LinearOutSlowInEasing),
-                    label = "dl_progress_${item.id}"
-                )
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = when (item.status) {
-                        DownloadStatus.FAILED, DownloadStatus.CONFLICT, DownloadStatus.RETRY_WAIT -> FetchbirdTokens.StatusWarning
-                        DownloadStatus.PAUSED, DownloadStatus.QUEUED -> FetchbirdTokens.Outline
-                        else -> FetchbirdTokens.Primary
-                    },
-                    trackColor = FetchbirdTokens.SurfaceContainer,
-                    drawStopIndicator = {}
-                )
+                if (item.status == DownloadStatus.RUNNING && !hasKnownTotal) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = FetchbirdTokens.Primary,
+                        trackColor = FetchbirdTokens.SurfaceContainer
+                    )
+                } else {
+                    val animatedProgress by animateFloatAsState(
+                        targetValue = item.progressFraction.coerceIn(0f, 1f),
+                        animationSpec = tween(durationMillis = 360, easing = LinearOutSlowInEasing),
+                        label = "dl_progress_${item.id}"
+                    )
+                    LinearProgressIndicator(
+                        progress = { animatedProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = when (item.status) {
+                            DownloadStatus.FAILED, DownloadStatus.CONFLICT, DownloadStatus.RETRY_WAIT -> FetchbirdTokens.StatusWarning
+                            DownloadStatus.PAUSED, DownloadStatus.QUEUED -> FetchbirdTokens.Outline
+                            else -> FetchbirdTokens.Primary
+                        },
+                        trackColor = FetchbirdTokens.SurfaceContainer,
+                        drawStopIndicator = {}
+                    )
+                }
             }
 
             // Bottom metadata / error / action row
@@ -1201,7 +1213,11 @@ private fun DownloadTransferCard(
                 when (item.status) {
                     DownloadStatus.RUNNING -> {
                         Text(
-                            text = "${FormatUtils.formatSpeed(item.speedBytesPerSec)} · ${item.progressPercent}%",
+                            text = if (hasKnownTotal) {
+                                "${FormatUtils.formatSpeed(item.speedBytesPerSec)} · ${item.progressPercent}%"
+                            } else {
+                                FormatUtils.formatSpeed(item.speedBytesPerSec)
+                            },
                             style = FetchbirdType.MonoMetricSm,
                             color = FetchbirdTokens.Primary,
                             maxLines = 1

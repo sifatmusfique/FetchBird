@@ -1,0 +1,5 @@
+FetchBird v1.1.0:
+- Added direct Google Drive download resolution and virus-scan confirmation handling for accurate file sizes and multi-connection speed
+- Fixed unknown-size streams fabricating trailing totals (98% / 1s left) and prevented byte counters from overshooting real file sizes
+- Fixed sparse disk allocation speed spikes, stall dips, and double-extension filenames (such as .mkv.mp4)
+- Added indeterminate progress UI for unknown-size transfers and RFC 5987 Content-Disposition filename decoding

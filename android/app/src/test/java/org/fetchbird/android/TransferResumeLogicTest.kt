@@ -309,4 +309,15 @@ class TransferResumeLogicTest {
         assertEquals(4_750L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 1, retryAfterSeconds = null, segmentIndex = 3))
         assertEquals(30_000L, TransferResumePlanner.computeRateLimitBackoffMs(attempt = 4, retryAfterSeconds = null, segmentIndex = 0))
     }
+
+    @Test
+    fun `shouldReplaceGenericDisplayName replaces placeholders and preserves custom filenames`() {
+        assertTrue(TransferResumePlanner.shouldReplaceGenericDisplayName("download", "Deva 2025 Hindi WEB-DL 720p.mkv"))
+        assertTrue(TransferResumePlanner.shouldReplaceGenericDisplayName("uc", "archive.zip"))
+        assertTrue(TransferResumePlanner.shouldReplaceGenericDisplayName("download_1234.bin", "installer.apk"))
+        assertTrue(TransferResumePlanner.shouldReplaceGenericDisplayName("movie_clip", "Deva 2025 Hindi WEB-DL 720p.mkv"))
+        assertFalse(TransferResumePlanner.shouldReplaceGenericDisplayName("my_movie.mkv", "other.mkv"))
+        assertFalse(TransferResumePlanner.shouldReplaceGenericDisplayName("download", "download_9999.bin"))
+        assertFalse(TransferResumePlanner.shouldReplaceGenericDisplayName("download", ""))
+    }
 }

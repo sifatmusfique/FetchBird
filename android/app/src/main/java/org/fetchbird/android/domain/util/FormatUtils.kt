@@ -99,9 +99,27 @@ object FormatUtils {
 
     fun extractFilenameFromUrl(url: String, contentDisposition: String? = null): String {
         if (!contentDisposition.isNullOrBlank()) {
-            val match = Regex("""filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            val dispName = match?.groupValues?.getOrNull(1)?.trim()
+            val extMatch = Regex(
+                """filename\*\s*=\s*"?(?:[A-Za-z0-9_-]+'[^']*')([^";\r\n]+)"?""",
+                RegexOption.IGNORE_CASE
+            ).find(contentDisposition)
+            val rawExtName = extMatch?.groupValues?.getOrNull(1)?.trim()
+            if (!rawExtName.isNullOrBlank()) {
+                val decoded = runCatching {
+                    java.net.URLDecoder.decode(rawExtName.replace("+", "%2B"), "UTF-8")
+                }.getOrDefault(rawExtName).trim()
+                if (decoded.isNotBlank()) {
+                    return sanitizeFilename(decoded)
+                }
+            }
+            val basicMatch = Regex(
+                """filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))""",
+                RegexOption.IGNORE_CASE
+            ).find(contentDisposition)
+            val dispName = (basicMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: basicMatch?.groupValues?.getOrNull(2))
+                ?.trim()
+                ?.trim('"')
             if (!dispName.isNullOrBlank()) {
                 return sanitizeFilename(dispName)
             }

@@ -25,23 +25,23 @@
 
 Install the release-signed split APK directly from GitHub Releases or track automatic updates with **Obtainium**:
 
-- **Latest Release (`v1.0.0`):** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
-- **Android Phones (`arm64-v8a`, `64.6 MiB`, Recommended):** [`FetchBird-v1.0.0-arm64-v8a.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v1.0.0/FetchBird-v1.0.0-arm64-v8a.apk)
-- **Emulators / Chromebooks (`x86_64`, `67.5 MiB`):** [`FetchBird-v1.0.0-x86_64.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v1.0.0/FetchBird-v1.0.0-x86_64.apk)
+- **Latest Release (`v1.1.0`):** [github.com/sifatmusfique/FetchBird/releases/latest](https://github.com/sifatmusfique/FetchBird/releases/latest)
+- **Android Phones (`arm64-v8a`, `64.6 MiB`, Recommended):** [`FetchBird-v1.1.0-arm64-v8a.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v1.1.0/FetchBird-v1.1.0-arm64-v8a.apk)
+- **Emulators / Chromebooks (`x86_64`, `67.6 MiB`):** [`FetchBird-v1.1.0-x86_64.apk`](https://github.com/sifatmusfique/FetchBird/releases/download/v1.1.0/FetchBird-v1.1.0-x86_64.apk)
 - **Obtainium & In-App Updater:** Built-in ABI-aware GitHub Releases checker in **Settings**, or add `https://github.com/sifatmusfique/FetchBird` in [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Requirements:** Android 10+ (`API 29+`)
 
 ### Verify Integrity (`SHA-256`)
 
-Download [`SHA256SUMS.txt`](https://github.com/sifatmusfique/FetchBird/releases/download/v1.0.0/SHA256SUMS.txt) alongside your APK and verify locally:
+Download [`SHA256SUMS.txt`](https://github.com/sifatmusfique/FetchBird/releases/download/v1.1.0/SHA256SUMS.txt) alongside your APK and verify locally:
 
 ```bash
 sha256sum -c SHA256SUMS.txt
 ```
 
 ```text
-a5a61823ef384c4579709b1d1335ab23992e4dd88590d5c29ac006cae568cb4b  FetchBird-v1.0.0-arm64-v8a.apk
-8e39c942e983a5a329df30601d6d905f7a24c223251e726246c4cafa11e43407  FetchBird-v1.0.0-x86_64.apk
+95ed5c971f69b37f7000f86bd44a26b456cd893efa8fc0fd68c31b4079ae7197  FetchBird-v1.1.0-arm64-v8a.apk
+0b7440c5828f425d6b76a75756b0ef40aaa696967263e2d8803bcba2696e050f  FetchBird-v1.1.0-x86_64.apk
 ```
 
 ---

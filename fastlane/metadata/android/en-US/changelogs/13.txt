@@ -1,0 +1,4 @@
+FetchBird v1.1.1:
+- Added fast native Kotlin format extraction for Instagram Reels/posts and Facebook videos/Reels (bypassing yt-dlp cold start)
+- Added direct DASH manifest and progressive stream parsing with portrait resolution normalization and scoped cookie support
+- Wired Instagram and Facebook direct CDN URLs into fast multi-connection downloads with automatic fallback to yt-dlp

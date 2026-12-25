@@ -32,6 +32,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -48,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.GZIPInputStream
 
 internal data class SocialRawFormat(
     val height: Int,
@@ -769,12 +771,21 @@ object SocialUrlClassifier {
             host == "instagr.am"
     }
 
+    fun isFacebookUrl(rawUrl: String): Boolean {
+        val host = runCatching { URI(rawUrl.trim()).host?.lowercase() }.getOrNull() ?: return false
+        return host == "facebook.com" ||
+            host.endsWith(".facebook.com") ||
+            host == "fb.watch" ||
+            host == "fb.com" ||
+            host.endsWith(".fb.com")
+    }
+
     fun normalizeSocialUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
         val path = uri.rawPath.orEmpty()
-        // Preserve Instagram share redirect links as-is so the server redirect retains all tokens.
-        if (isInstagramUrl(trimmed) && path.contains("/share/", ignoreCase = true)) {
+        // Preserve Instagram and Facebook share redirect links as-is so server redirects retain all tokens.
+        if ((isInstagramUrl(trimmed) || isFacebookUrl(trimmed)) && path.contains("/share/", ignoreCase = true)) {
             return trimmed
         }
         val query = uri.rawQuery ?: return trimmed
@@ -1480,6 +1491,646 @@ object SocialUrlClassifier {
             formats = formats
         )
     }
+
+    private const val IG_SHORTCODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+    private val igShortcodeRegex = Regex(
+        """https?://(?:[\w-]+\.)?instagram\.com/(?:(?!share/)[^/?#]+/)?(?:p|tv|reels?(?!/audio/))/([A-Za-z0-9_-]{5,45})(?:[/?#&]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val igShortHostRegex = Regex(
+        """https?://instagr\.am/(?:p|tv|reels?(?!/audio/))/([A-Za-z0-9_-]{5,45})(?:[/?#&]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val sjsScriptRegex = Regex("""<script\b[^>]+\bdata-sjs>(\{.+?\})</script>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val adaptationSetRegex = Regex("""<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val representationRegex = Regex("""<Representation\b([^>]*)>(.*?)</Representation>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val baseUrlTagRegex = Regex("""<BaseURL>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE)
+    private val xmlAttrRegex = Regex("""\b([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*"([^"]*)"""")
+    private val isoDurationRegex = Regex("""PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?""", RegexOption.IGNORE_CASE)
+    private val fbJsonStringFieldRegex = { key: String ->
+        Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+    }
+
+    internal fun extractInstagramShortcode(rawUrl: String): String? {
+        val candidate = rawUrl.trim()
+        val uri = runCatching { URI(candidate) }.getOrNull()
+        val path = uri?.rawPath?.lowercase(Locale.ROOT).orEmpty()
+        if (path.contains("/share/") || path.contains("/reels/audio/")) return null
+        val match = igShortcodeRegex.find(candidate) ?: igShortHostRegex.find(candidate) ?: return null
+        return match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun instagramShortcodeToMediaId(shortcode: String): String? {
+        val clean = shortcode.trim()
+        if (clean.isEmpty()) return null
+        val effective = if (clean.length > 28) clean.substring(0, clean.length - 28) else clean
+        if (effective.isEmpty()) return null
+        val base = BigInteger.valueOf(64L)
+        var acc = BigInteger.ZERO
+        for (ch in effective) {
+            val digit = IG_SHORTCODE_ALPHABET.indexOf(ch)
+            if (digit < 0) return null
+            acc = acc.multiply(base).add(BigInteger.valueOf(digit.toLong()))
+        }
+        return acc.toString()
+    }
+
+    internal fun extractFacebookVideoId(rawUrl: String): String? {
+        val candidate = rawUrl.trim()
+        Regex("""[?&]v=(\d+)""").find(candidate)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("""/(?:videos|reel|reels)/(\d+)""").find(candidate)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("""story_fbid=(\d+)""").find(candidate)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+
+    internal fun buildCookieHeaderForHost(
+        cookiesFile: File?,
+        host: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): String? {
+        if (cookiesFile == null || !cookiesFile.isFile) return null
+        val cleanHost = host.trim().lowercase(Locale.ROOT).trimEnd('.')
+        if (cleanHost.isEmpty()) return null
+        val cookies = LinkedHashMap<String, String>()
+        val lines = runCatching { cookiesFile.readLines(Charsets.UTF_8) }.getOrNull() ?: return null
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val cols = line.split('\t')
+            if (cols.size < 7) continue
+            val rawDomain = cols[0].trim().lowercase(Locale.ROOT)
+            val includeSubdomains = cols[1].trim().equals("TRUE", ignoreCase = true) || rawDomain.startsWith(".")
+            val domain = rawDomain.trimStart('.')
+            val expires = cols[4].trim().toLongOrNull() ?: 0L
+            if (expires > 0L && expires < nowEpochSec) continue
+            val matches = cleanHost == domain || (includeSubdomains && cleanHost.endsWith(".$domain"))
+            if (!matches) continue
+            val name = cols[5].trim()
+            val value = cols[6].trim()
+            if (name.isNotEmpty()) {
+                cookies[name] = value
+            }
+        }
+        if (cookies.isEmpty()) return null
+        return cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    internal fun parseIsoDurationSeconds(iso: String?): Long? {
+        if (iso.isNullOrBlank()) return null
+        val m = isoDurationRegex.find(iso.trim()) ?: return null
+        val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+        val min = m.groupValues[2].toDoubleOrNull() ?: 0.0
+        val s = m.groupValues[3].toDoubleOrNull() ?: 0.0
+        val total = (h * 3600.0) + (min * 60.0) + s
+        if (total <= 0.0) return null
+        return Math.round(total).coerceAtLeast(1L)
+    }
+
+    internal fun unescapeHtmlEntities(input: String): String {
+        if (!input.contains('&')) return input
+        var out = input
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+        if (out.contains("&#")) {
+            out = Regex("""&#x([0-9a-fA-F]+);""").replace(out) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+            out = Regex("""&#(\d+);""").replace(out) { m ->
+                val cp = m.groupValues[1].toIntOrNull()
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+        }
+        return out
+    }
+
+    private fun parseXmlAttributes(attrText: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for (m in xmlAttrRegex.findAll(attrText)) {
+            out[m.groupValues[1].lowercase(Locale.ROOT)] = m.groupValues[2]
+        }
+        return out
+    }
+
+    private fun parseFrameRateInt(raw: String?): Int {
+        if (raw.isNullOrBlank()) return 0
+        val clean = raw.trim()
+        if (clean.contains('/')) {
+            val num = clean.substringBefore('/').toDoubleOrNull() ?: return 0
+            val den = clean.substringAfter('/').toDoubleOrNull() ?: return 0
+            if (den <= 0.0) return 0
+            return Math.round(num / den).toInt().coerceAtLeast(0)
+        }
+        return Math.round(clean.toDoubleOrNull() ?: 0.0).toInt().coerceAtLeast(0)
+    }
+
+    private fun decodeJsonEscapedString(escaped: String): String {
+        return runCatching {
+            JSONObject("{\"v\":\"$escaped\"}").getString("v")
+        }.getOrElse {
+            escaped
+                .replace("\\/", "/")
+                .replace("\\u0025", "%")
+                .replace("\\u0026", "&")
+                .replace("\\u003C", "<")
+                .replace("\\u003c", "<")
+                .replace("\\u003E", ">")
+                .replace("\\u003e", ">")
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+        }
+    }
+
+    private fun normalizeEffectiveHeight(width: Int, height: Int): Int {
+        return when {
+            width > 0 && height > 0 -> minOf(width, height)
+            height > 0 -> height
+            width > 0 -> width
+            else -> 0
+        }
+    }
+
+    internal fun parseDashManifestFormats(
+        manifestXml: String,
+        defaultHeaders: Map<String, String>
+    ): Pair<List<SocialRawFormat>, Long?> {
+        if (manifestXml.isBlank()) return emptyList<SocialRawFormat>() to null
+        val durationSec = xmlAttrRegex.findAll(manifestXml)
+            .firstOrNull { it.groupValues[1].equals("mediaPresentationDuration", ignoreCase = true) }
+            ?.groupValues?.getOrNull(2)
+            ?.let(::parseIsoDurationSeconds)
+
+        val blocks = adaptationSetRegex.findAll(manifestXml).toList().map { match ->
+            parseXmlAttributes(match.groupValues[1]) to match.groupValues[2]
+        }.ifEmpty {
+            listOf(emptyMap<String, String>() to manifestXml)
+        }
+
+        val formats = ArrayList<SocialRawFormat>()
+        val seenUrls = HashSet<String>()
+        for ((setAttrs, setBody) in blocks) {
+            val parentMime = setAttrs["mimetype"].orEmpty().lowercase(Locale.ROOT)
+            val parentFps = parseFrameRateInt(setAttrs["maxframerate"])
+            for (repMatch in representationRegex.findAll(setBody)) {
+                val repAttrs = parseXmlAttributes(repMatch.groupValues[1])
+                val repBody = repMatch.groupValues[2]
+                val rawUrl = baseUrlTagRegex.find(repBody)?.groupValues?.getOrNull(1) ?: continue
+                val streamUrl = unescapeHtmlEntities(rawUrl).trim()
+                if (!isDirectHttpStreamUrl(streamUrl) || !seenUrls.add(streamUrl)) continue
+
+                val mime = repAttrs["mimetype"]?.lowercase(Locale.ROOT).takeIf { !it.isNullOrBlank() } ?: parentMime
+                val isVideo = mime.startsWith("video/") || (!mime.startsWith("audio/") && repAttrs.containsKey("width"))
+                val isAudio = mime.startsWith("audio/")
+                if (!isVideo && !isAudio) continue
+
+                val w = repAttrs["width"]?.toIntOrNull() ?: 0
+                val h = repAttrs["height"]?.toIntOrNull() ?: 0
+                val effectiveHeight = if (isVideo) normalizeEffectiveHeight(w, h) else 0
+                val bwKbps = ((repAttrs["bandwidth"]?.toLongOrNull() ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+                val fbLen = repAttrs["fbcontentlength"]?.toLongOrNull()?.takeIf { it > 0L }
+                val fps = if (isVideo) parseFrameRateInt(repAttrs["framerate"]).takeIf { it > 0 } ?: parentFps else 0
+                val ext = when {
+                    mime.contains("webm") -> "webm"
+                    !isVideo && isAudio -> "m4a"
+                    else -> "mp4"
+                }
+                formats += SocialRawFormat(
+                    height = effectiveHeight,
+                    ext = ext,
+                    hasVideo = isVideo,
+                    hasAudio = isAudio && !isVideo,
+                    fileSizeBytes = fbLen,
+                    tbrKbps = if (isVideo) bwKbps else 0,
+                    abrKbps = if (isAudio && !isVideo) bwKbps else 0,
+                    fps = fps,
+                    directUrl = streamUrl,
+                    httpHeaders = defaultHeaders
+                )
+            }
+        }
+        return formats to durationSec
+    }
+
+    internal fun parseInstagramMediaJson(
+        mediaObj: JSONObject,
+        sourceUrl: String,
+        userAgent: String
+    ): ExtractedSocialInfo? {
+        val unwrapped = mediaObj.optJSONObject("if_not_gated_logged_out") ?: mediaObj
+        var target = unwrapped
+        if (target.optJSONArray("video_versions") == null && target.optString("video_dash_manifest", "").isBlank()) {
+            val carousel = target.optJSONArray("carousel_media")
+            if (carousel != null) {
+                for (i in 0 until carousel.length()) {
+                    val item = carousel.optJSONObject(i) ?: continue
+                    if (item.optJSONArray("video_versions") != null || item.optString("video_dash_manifest", "").isNotBlank()) {
+                        target = item
+                        break
+                    }
+                }
+            }
+        }
+
+        val defaultHeaders = buildMap {
+            if (userAgent.isNotBlank()) put("User-Agent", userAgent)
+            put("Referer", "https://www.instagram.com/")
+        }
+
+        val origW = target.optInt("original_width", 0).takeIf { it > 0 } ?: unwrapped.optInt("original_width", 0)
+        val origH = target.optInt("original_height", 0).takeIf { it > 0 } ?: unwrapped.optInt("original_height", 0)
+        val defaultHeight = normalizeEffectiveHeight(origW, origH).takeIf { it > 0 } ?: 720
+        val hasAudio = target.optBoolean("has_audio", unwrapped.optBoolean("has_audio", true))
+
+        val seenUrls = HashSet<String>()
+        val progressiveFormats = ArrayList<SocialRawFormat>()
+        val versions = target.optJSONArray("video_versions")
+        if (versions != null) {
+            for (i in 0 until versions.length()) {
+                val vv = versions.optJSONObject(i) ?: continue
+                val u = vv.optString("url", "").trim()
+                if (!isDirectHttpStreamUrl(u) || !seenUrls.add(u)) continue
+                val vw = vv.optInt("width", 0)
+                val vh = vv.optInt("height", 0)
+                val effH = normalizeEffectiveHeight(vw, vh).takeIf { it > 0 } ?: defaultHeight
+                progressiveFormats += SocialRawFormat(
+                    height = effH,
+                    ext = "mp4",
+                    hasVideo = true,
+                    hasAudio = true,
+                    fileSizeBytes = null,
+                    directUrl = u,
+                    httpHeaders = defaultHeaders
+                )
+            }
+        }
+
+        val dashManifest = target.optString("video_dash_manifest", "").trim()
+        val (dashFormats, dashDuration) = if (dashManifest.isNotEmpty()) {
+            parseDashManifestFormats(dashManifest, defaultHeaders)
+        } else {
+            emptyList<SocialRawFormat>() to null
+        }
+
+        val finalFormats = ArrayList<SocialRawFormat>(progressiveFormats)
+        val dashHasAudio = dashFormats.any { !it.hasVideo && it.hasAudio }
+        val dashVideo = dashFormats.filter { it.hasVideo }
+        val dashAudio = dashFormats.filter { !it.hasVideo && it.hasAudio }
+        if (dashHasAudio) {
+            for (fmt in dashVideo + dashAudio) {
+                val u = fmt.directUrl ?: continue
+                if (seenUrls.add(u)) finalFormats += fmt
+            }
+        } else if (progressiveFormats.isEmpty() && dashVideo.isNotEmpty()) {
+            for (fmt in dashVideo) {
+                val u = fmt.directUrl ?: continue
+                if (seenUrls.add(u)) {
+                    finalFormats += if (!hasAudio) fmt.copy(hasAudio = true) else fmt
+                }
+            }
+        }
+
+        if (finalFormats.none { it.hasVideo }) return null
+
+        val userObj = unwrapped.optJSONObject("user")
+        val username = userObj?.optString("username", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val fullName = userObj?.optString("full_name", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val captionFirstLine = unwrapped.optJSONObject("caption")
+            ?.optString("text", "")
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.firstOrNull { it.isNotEmpty() }
+            ?.take(100)
+        val title = captionFirstLine
+            ?: unwrapped.optString("title", "").trim().takeIf { it.isNotEmpty() }
+            ?: username?.let { "Instagram Video by @$it" }
+            ?: "Instagram Video"
+
+        val durSec = target.optDouble("video_duration", 0.0).takeIf { it > 0.0 }?.let { Math.round(it).coerceAtLeast(1L) }
+            ?: unwrapped.optDouble("video_duration", 0.0).takeIf { it > 0.0 }?.let { Math.round(it).coerceAtLeast(1L) }
+            ?: dashDuration
+
+        val thumb = target.optJSONObject("image_versions2")?.optJSONArray("candidates")?.optJSONObject(0)?.optString("url", "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: unwrapped.optJSONObject("image_versions2")?.optJSONArray("candidates")?.optJSONObject(0)?.optString("url", "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: target.optString("display_uri", "").trim().takeIf { it.isNotEmpty() }
+            ?: unwrapped.optString("display_uri", "").trim().takeIf { it.isNotEmpty() }
+
+        return ExtractedSocialInfo(
+            title = title,
+            uploader = username ?: fullName,
+            durationSeconds = durSec,
+            webpageUrl = sourceUrl,
+            extractor = "instagram",
+            thumbnail = thumb,
+            formats = finalFormats
+        )
+    }
+
+    private fun findJsonObjectByKeyIterative(root: Any, targetKey: String): JSONObject? {
+        val stack = ArrayDeque<Any>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            when (current) {
+                is JSONObject -> {
+                    val hit = current.optJSONObject(targetKey)
+                    if (hit != null) return hit
+                    val keys = current.names() ?: continue
+                    for (i in keys.length() - 1 downTo 0) {
+                        val child = current.opt(keys.optString(i))
+                        if (child is JSONObject || child is JSONArray) stack.addLast(child)
+                    }
+                }
+                is JSONArray -> {
+                    for (i in current.length() - 1 downTo 0) {
+                        val child = current.opt(i)
+                        if (child is JSONObject || child is JSONArray) stack.addLast(child)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findJsonObjectWithNonEmptyArrayIterative(root: Any, arrayKey: String): JSONObject? {
+        val stack = ArrayDeque<Any>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            when (current) {
+                is JSONObject -> {
+                    val arr = current.optJSONArray(arrayKey)
+                    if (arr != null && arr.length() > 0) return current
+                    val keys = current.names() ?: continue
+                    for (i in keys.length() - 1 downTo 0) {
+                        val child = current.opt(keys.optString(i))
+                        if (child is JSONObject || child is JSONArray) stack.addLast(child)
+                    }
+                }
+                is JSONArray -> {
+                    for (i in current.length() - 1 downTo 0) {
+                        val child = current.opt(i)
+                        if (child is JSONObject || child is JSONArray) stack.addLast(child)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractMetaContent(html: String, propertyName: String): String? {
+        val escaped = Regex.escape(propertyName)
+        val patterns = listOf(
+            Regex("""<meta[^>]+(?:property|name)\s*=\s*["']$escaped["'][^>]+content\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+            Regex("""<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+(?:property|name)\s*=\s*["']$escaped["']""", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(html) ?: continue
+            val value = unescapeHtmlEntities(m.groupValues[1]).trim()
+            if (value.isNotEmpty()) return value
+        }
+        return null
+    }
+
+    internal fun parseInstagramHtml(
+        htmlBody: String,
+        sourceUrl: String,
+        userAgent: String
+    ): ExtractedSocialInfo? {
+        if (htmlBody.isBlank()) return null
+        for (match in sjsScriptRegex.findAll(htmlBody)) {
+            val block = match.groupValues[1]
+            if (!block.contains("xig_polaris_media") && !block.contains("video_versions")) continue
+            val root = runCatching { JSONObject(block) }.getOrNull() ?: continue
+            val mediaNode = findJsonObjectByKeyIterative(root, "xig_polaris_media")
+                ?: findJsonObjectWithNonEmptyArrayIterative(root, "video_versions")
+                ?: continue
+            parseInstagramMediaJson(mediaNode, sourceUrl, userAgent)?.let { return it }
+        }
+
+        val ogVideo = extractMetaContent(htmlBody, "og:video:secure_url")
+            ?: extractMetaContent(htmlBody, "og:video")
+        if (ogVideo != null && isDirectHttpStreamUrl(ogVideo)) {
+            val w = extractMetaContent(htmlBody, "og:video:width")?.toIntOrNull() ?: 0
+            val h = extractMetaContent(htmlBody, "og:video:height")?.toIntOrNull() ?: 0
+            val effH = normalizeEffectiveHeight(w, h).takeIf { it > 0 } ?: 720
+            val defaultHeaders = buildMap {
+                if (userAgent.isNotBlank()) put("User-Agent", userAgent)
+                put("Referer", "https://www.instagram.com/")
+            }
+            return ExtractedSocialInfo(
+                title = extractMetaContent(htmlBody, "og:title")?.take(100) ?: "Instagram Video",
+                uploader = null,
+                durationSeconds = null,
+                webpageUrl = sourceUrl,
+                extractor = "instagram",
+                thumbnail = extractMetaContent(htmlBody, "og:image"),
+                formats = listOf(
+                    SocialRawFormat(
+                        height = effH,
+                        ext = "mp4",
+                        hasVideo = true,
+                        hasAudio = true,
+                        fileSizeBytes = null,
+                        directUrl = ogVideo,
+                        httpHeaders = defaultHeaders
+                    )
+                )
+            )
+        }
+        return null
+    }
+
+    private fun cleanFacebookTitle(raw: String?): String? {
+        var t = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        t = t.replace(Regex("""\s*\|\s*Facebook\s*$""", RegexOption.IGNORE_CASE), "").trim()
+        t = t.replace(Regex("""^[\d.,KMB]+\s+views(?:\s*[·•]\s*[\d.,KMB]+\s+\w+)*\s*\|\s*""", RegexOption.IGNORE_CASE), "").trim()
+        return t.takeIf { it.isNotEmpty() && !it.equals("Facebook", ignoreCase = true) }
+    }
+
+    internal fun parseFacebookHtml(
+        htmlBody: String,
+        sourceUrl: String,
+        userAgent: String
+    ): ExtractedSocialInfo? {
+        if (htmlBody.isBlank()) return null
+        val defaultHeaders = buildMap {
+            if (userAgent.isNotBlank()) put("User-Agent", userAgent)
+            put("Referer", "https://www.facebook.com/")
+        }
+        val targetVideoId = extractFacebookVideoId(sourceUrl)
+        val fbMarkers = listOf(
+            "browser_native_hd_url",
+            "browser_native_sd_url",
+            "playable_url",
+            "progressive_url",
+            "dash_manifest",
+            "manifest_xml",
+            "videoDeliveryResponseFragment"
+        )
+        val matchingBlocks = sjsScriptRegex.findAll(htmlBody)
+            .map { it.groupValues[1] }
+            .filter { blk -> fbMarkers.any { marker -> blk.contains(marker) } }
+            .toList()
+
+        val prioritizedBlocks = if (!targetVideoId.isNullOrBlank()) {
+            val exact = matchingBlocks.filter { it.contains("\"$targetVideoId\"") || it.contains("/$targetVideoId") }
+            exact.ifEmpty { matchingBlocks }
+        } else {
+            matchingBlocks
+        }
+        val searchTexts = prioritizedBlocks.ifEmpty { listOf(htmlBody) }
+
+        val seenUrls = HashSet<String>()
+        val progressiveFormats = ArrayList<SocialRawFormat>()
+        val dashFormats = ArrayList<SocialRawFormat>()
+        var dashDurationSec: Long? = null
+        var durationSec: Long? = null
+        var baseHeight = 0
+        var jsonTitle: String? = null
+        var uploader: String? = null
+        var thumbnail: String? = null
+
+        val hdRegex = Regex(""""(?:browser_native_hd_url|playable_url_quality_hd)"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+        val sdRegex = Regex(""""(?:browser_native_sd_url|playable_url)"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+        val progUrlRegex = Regex(""""progressive_url"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+        val manifestRegex = Regex(""""(?:dash_manifest|dash_manifest_xml_string|manifest_xml)"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+        val durMsRegex = Regex(""""playable_duration_in_ms"\s*:\s*(\d+)""")
+        val durSecRegex = Regex(""""duration_s"\s*:\s*(\d+(?:\.\d+)?)""")
+        val dimRegex = Regex(""""width"\s*:\s*(\d+)\s*,\s*"height"\s*:\s*(\d+)""")
+        val titleObjRegex = Regex(""""title"\s*:\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+        val ownerRegex = Regex(""""(?:owner|actors)"\s*:\s*(?:\[)?\s*\{[^{}]{0,200}?"name"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+        val thumbObjRegex = Regex(""""preferred_thumbnail"\s*:\s*\{\s*"image"\s*:\s*\{\s*"uri"\s*:\s*"((?:[^"\\]|\\.)+)"""")
+
+        for (chunk in searchTexts) {
+            if (baseHeight <= 0) {
+                val dimScope = if (!targetVideoId.isNullOrBlank()) {
+                    val idIdx = chunk.indexOf("\"$targetVideoId\"")
+                    if (idIdx >= 0) chunk.substring(idIdx, minOf(chunk.length, idIdx + 400)) else chunk
+                } else {
+                    chunk
+                }
+                val dm = dimRegex.find(dimScope) ?: dimRegex.find(chunk)
+                if (dm != null) {
+                    val w = dm.groupValues[1].toIntOrNull() ?: 0
+                    val h = dm.groupValues[2].toIntOrNull() ?: 0
+                    val eff = normalizeEffectiveHeight(w, h)
+                    if (eff >= 144) baseHeight = eff
+                }
+            }
+            if (durationSec == null) {
+                durMsRegex.find(chunk)?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L }?.let {
+                    durationSec = Math.round(it / 1000.0).coerceAtLeast(1L)
+                } ?: durSecRegex.find(chunk)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+                    durationSec = Math.round(it).coerceAtLeast(1L)
+                }
+            }
+            if (jsonTitle == null) {
+                jsonTitle = titleObjRegex.find(chunk)?.groupValues?.getOrNull(1)?.let(::decodeJsonEscapedString)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            if (uploader == null) {
+                uploader = ownerRegex.find(chunk)?.groupValues?.getOrNull(1)?.let(::decodeJsonEscapedString)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            if (thumbnail == null) {
+                thumbnail = thumbObjRegex.find(chunk)?.groupValues?.getOrNull(1)?.let(::decodeJsonEscapedString)?.trim()?.takeIf { it.startsWith("http", true) }
+            }
+
+            for (m in manifestRegex.findAll(chunk)) {
+                val rawXml = decodeJsonEscapedString(m.groupValues[1])
+                if (!rawXml.contains("<Representation", ignoreCase = true)) continue
+                val (parsedDash, parsedDur) = parseDashManifestFormats(rawXml, defaultHeaders)
+                if (dashDurationSec == null && parsedDur != null) dashDurationSec = parsedDur
+                dashFormats += parsedDash
+            }
+
+            for (m in progUrlRegex.findAll(chunk)) {
+                val u = decodeJsonEscapedString(m.groupValues[1]).trim()
+                if (!isDirectHttpStreamUrl(u) || !seenUrls.add(u)) continue
+                val contextStart = (m.range.first - 120).coerceAtLeast(0)
+                val contextEnd = (m.range.last + 220).coerceAtMost(chunk.length)
+                val nearby = chunk.substring(contextStart, contextEnd).lowercase(Locale.ROOT)
+                val isHd = nearby.contains("\"hd\"") || nearby.contains("quality\":\"hd")
+                val h = if (isHd) (baseHeight.takeIf { it >= 480 } ?: 720) else minOf(480, baseHeight.takeIf { it > 0 } ?: 480)
+                progressiveFormats += SocialRawFormat(
+                    height = h,
+                    ext = "mp4",
+                    hasVideo = true,
+                    hasAudio = true,
+                    fileSizeBytes = null,
+                    directUrl = u,
+                    httpHeaders = defaultHeaders
+                )
+            }
+
+            for (m in hdRegex.findAll(chunk)) {
+                val u = decodeJsonEscapedString(m.groupValues[1]).trim()
+                if (!isDirectHttpStreamUrl(u) || !seenUrls.add(u)) continue
+                progressiveFormats += SocialRawFormat(
+                    height = baseHeight.takeIf { it >= 480 } ?: 720,
+                    ext = "mp4",
+                    hasVideo = true,
+                    hasAudio = true,
+                    fileSizeBytes = null,
+                    directUrl = u,
+                    httpHeaders = defaultHeaders
+                )
+            }
+
+            for (m in sdRegex.findAll(chunk)) {
+                val u = decodeJsonEscapedString(m.groupValues[1]).trim()
+                if (!isDirectHttpStreamUrl(u) || !seenUrls.add(u)) continue
+                progressiveFormats += SocialRawFormat(
+                    height = minOf(480, baseHeight.takeIf { it > 0 } ?: 480),
+                    ext = "mp4",
+                    hasVideo = true,
+                    hasAudio = true,
+                    fileSizeBytes = null,
+                    directUrl = u,
+                    httpHeaders = defaultHeaders
+                )
+            }
+        }
+
+        val finalFormats = ArrayList<SocialRawFormat>(progressiveFormats)
+        val dashHasAudio = dashFormats.any { !it.hasVideo && it.hasAudio }
+        val dashVideo = dashFormats.filter { it.hasVideo }
+        val dashAudio = dashFormats.filter { !it.hasVideo && it.hasAudio }
+        if (dashHasAudio) {
+            for (fmt in dashVideo + dashAudio) {
+                val u = fmt.directUrl ?: continue
+                if (seenUrls.add(u)) finalFormats += fmt
+            }
+        } else if (progressiveFormats.isEmpty() && dashVideo.isNotEmpty()) {
+            for (fmt in dashVideo) {
+                val u = fmt.directUrl ?: continue
+                if (seenUrls.add(u)) finalFormats += fmt.copy(hasAudio = true)
+            }
+        }
+
+        if (finalFormats.none { it.hasVideo }) return null
+
+        val htmlTitleTag = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(htmlBody)?.groupValues?.getOrNull(1)?.let(::unescapeHtmlEntities)
+        val finalTitle = cleanFacebookTitle(jsonTitle)
+            ?: cleanFacebookTitle(extractMetaContent(htmlBody, "og:title"))
+            ?: cleanFacebookTitle(htmlTitleTag)
+            ?: "Facebook Video"
+        val finalThumb = thumbnail ?: extractMetaContent(htmlBody, "og:image")
+
+        return ExtractedSocialInfo(
+            title = finalTitle.take(120),
+            uploader = uploader,
+            durationSeconds = durationSec ?: dashDurationSec,
+            webpageUrl = sourceUrl,
+            extractor = "facebook",
+            thumbnail = finalThumb,
+            formats = finalFormats
+        )
+    }
 }
 
 class SocialMediaExtractor(private val context: Context) {
@@ -1534,6 +2185,15 @@ class SocialMediaExtractor(private val context: Context) {
 
     @Volatile
     private var visitorDataFetchedAtMs: Long = 0L
+
+    @Volatile
+    private var cachedIgLsd: String? = null
+
+    @Volatile
+    private var cachedIgCsrf: String? = null
+
+    @Volatile
+    private var cachedIgMid: String? = null
 
     @Volatile
     private var ytDlpInitialized = false
@@ -1864,6 +2524,334 @@ class SocialMediaExtractor(private val context: Context) {
         )
     }
 
+    private data class FastHttpResponse(
+        val statusCode: Int,
+        val finalUrl: String,
+        val body: String,
+        val setCookies: Map<String, String>
+    )
+
+    private fun normalizeFacebookWebHost(rawUrl: String): String {
+        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return rawUrl
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        return if (host in setOf("m.facebook.com", "mbasic.facebook.com", "mobile.facebook.com", "web.facebook.com")) {
+            runCatching {
+                URI(uri.scheme ?: "https", uri.rawUserInfo, "www.facebook.com", uri.port, uri.rawPath, uri.rawQuery, uri.rawFragment)
+                    .toASCIIString()
+            }.getOrDefault(rawUrl)
+        } else {
+            rawUrl
+        }
+    }
+
+    private fun mergeCookieHeaders(vararg headers: String?): String? {
+        val merged = LinkedHashMap<String, String>()
+        for (hdr in headers) {
+            if (hdr.isNullOrBlank()) continue
+            for (part in hdr.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val k = part.substring(0, eq).trim()
+                val v = part.substring(eq + 1).trim()
+                if (k.isNotEmpty()) merged[k] = v
+            }
+        }
+        return merged.takeIf { it.isNotEmpty() }?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun readResponseText(conn: HttpURLConnection): String {
+        val rawStream = if (conn.responseCode in 200..299) conn.inputStream else (conn.errorStream ?: return "")
+        val encoding = conn.getHeaderField("Content-Encoding")?.lowercase(Locale.ROOT).orEmpty()
+        val decodedStream = if (encoding.contains("gzip")) GZIPInputStream(rawStream) else rawStream
+        return decodedStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    private fun fetchFastPage(
+        url: String,
+        headers: Map<String, String>,
+        cookiesFile: File?,
+        proxyConfig: ProxyConfig?,
+        connectTimeoutMs: Int = 4000,
+        readTimeoutMs: Int = 6000,
+        maxRedirects: Int = 5,
+        rewriteFacebookMobileHost: Boolean = false
+    ): FastHttpResponse? {
+        var currentUrl = if (rewriteFacebookMobileHost) normalizeFacebookWebHost(url) else url
+        val collectedCookies = LinkedHashMap<String, String>()
+        val proxy = proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY
+        val proxyAuth = proxyConfig?.toBasicProxyAuthHeader()
+
+        for (hop in 0..maxRedirects) {
+            val conn = (URL(currentUrl).openConnection(proxy) as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                setRequestProperty("Accept-Encoding", "gzip")
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                val host = runCatching { URI(currentUrl).host.orEmpty() }.getOrDefault("")
+                val fileCookies = SocialUrlClassifier.buildCookieHeaderForHost(cookiesFile, host)
+                val hopCookies = collectedCookies.takeIf { it.isNotEmpty() }?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+                mergeCookieHeaders(fileCookies, hopCookies)?.let { setRequestProperty("Cookie", it) }
+                proxyAuth?.let { setRequestProperty("Proxy-Authorization", it) }
+            }
+            try {
+                val code = conn.responseCode
+                conn.headerFields?.forEach { (headerName, values) ->
+                    if (headerName.equals("Set-Cookie", ignoreCase = true)) {
+                        values.forEach { sc ->
+                            val firstPair = sc.substringBefore(';').trim()
+                            val eq = firstPair.indexOf('=')
+                            if (eq > 0) {
+                                collectedCookies[firstPair.substring(0, eq).trim()] = firstPair.substring(eq + 1).trim()
+                            }
+                        }
+                    }
+                }
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    if (loc.isEmpty() || hop >= maxRedirects) return null
+                    val nextUrl = URL(URL(currentUrl), loc).toString()
+                    currentUrl = if (rewriteFacebookMobileHost) normalizeFacebookWebHost(nextUrl) else nextUrl
+                    continue
+                }
+                val body = readResponseText(conn)
+                return FastHttpResponse(code, currentUrl, body, collectedCookies)
+            } catch (_: Throwable) {
+                return null
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return null
+    }
+
+    private fun headContentLengthFast(
+        streamUrl: String,
+        headers: Map<String, String>,
+        proxyConfig: ProxyConfig?
+    ): Long? {
+        val conn = (URL(streamUrl).openConnection(proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            instanceFollowRedirects = true
+            connectTimeout = 2000
+            readTimeout = 2500
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            proxyConfig?.toBasicProxyAuthHeader()?.let { setRequestProperty("Proxy-Authorization", it) }
+        }
+        return try {
+            if (conn.responseCode !in 200..299) null
+            else conn.contentLengthLong.takeIf { it > 0L }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun enrichMissingFileSizesFast(
+        info: ExtractedSocialInfo,
+        proxyConfig: ProxyConfig?
+    ): ExtractedSocialInfo {
+        if (info.formats.any { it.hasVideo && (it.fileSizeBytes ?: 0L) > 0L }) {
+            return info
+        }
+        val candidates = info.formats
+            .filter { it.hasVideo && !it.directUrl.isNullOrBlank() }
+            .sortedByDescending { it.height }
+            .distinctBy { it.directUrl }
+            .take(2)
+        if (candidates.isEmpty()) return info
+
+        val sizeByUrl = coroutineScope {
+            candidates.map { fmt ->
+                val url = fmt.directUrl!!
+                async(Dispatchers.IO) {
+                    url to headContentLengthFast(url, fmt.httpHeaders, proxyConfig)
+                }
+            }.awaitAll()
+                .mapNotNull { (u, sz) -> sz?.let { u to it } }
+                .toMap()
+        }
+        if (sizeByUrl.isEmpty()) return info
+        return info.copy(
+            formats = info.formats.map { fmt ->
+                val sz = fmt.directUrl?.let { sizeByUrl[it] }
+                if (sz != null && (fmt.fileSizeBytes ?: 0L) <= 0L) fmt.copy(fileSizeBytes = sz) else fmt
+            }
+        )
+    }
+
+    private fun buildChromeDocumentHeaders(): Map<String, String> = mapOf(
+        "User-Agent" to DESKTOP_CHROME_UA,
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language" to "en-US,en;q=0.9",
+        "Sec-Fetch-Dest" to "document",
+        "Sec-Fetch-Mode" to "navigate",
+        "Sec-Fetch-Site" to "none",
+        "Sec-Fetch-User" to "?1",
+        "Upgrade-Insecure-Requests" to "1"
+    )
+
+    private fun isInstagramLoginRedirectUrl(rawUrl: String): Boolean {
+        val path = runCatching { URI(rawUrl).rawPath?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        return path.startsWith("/accounts/login") || path == "/"
+    }
+
+    private suspend fun tryFastInstagramExtract(
+        trimmed: String,
+        cookiesFile: File?,
+        proxyConfig: ProxyConfig?
+    ): ExtractedSocialInfo? {
+        val proxy = proxyConfig?.toJavaProxy() ?: java.net.Proxy.NO_PROXY
+        val proxyAuth = proxyConfig?.toBasicProxyAuthHeader()
+        val igCookieHeader = SocialUrlClassifier.buildCookieHeaderForHost(cookiesFile, "www.instagram.com")
+        val hasSessionId = igCookieHeader?.contains("sessionid=") == true
+
+        // Path 1: Authenticated fast API when user exported Instagram session cookies
+        if (hasSessionId) {
+            val code = SocialUrlClassifier.extractInstagramShortcode(trimmed)
+            val mediaId = code?.let(SocialUrlClassifier::instagramShortcodeToMediaId)
+            if (mediaId != null) {
+                val conn = (URL("https://www.instagram.com/api/v1/media/$mediaId/info/").openConnection(proxy) as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 3500
+                    readTimeout = 5000
+                    setRequestProperty("User-Agent", DESKTOP_CHROME_UA)
+                    setRequestProperty("Accept", "*/*")
+                    setRequestProperty("Accept-Encoding", "gzip")
+                    setRequestProperty("Origin", "https://www.instagram.com")
+                    setRequestProperty("X-IG-App-ID", "936619743392459")
+                    setRequestProperty("X-ASBD-ID", "359341")
+                    setRequestProperty("X-IG-WWW-Claim", "0")
+                    setRequestProperty("Cookie", igCookieHeader)
+                    proxyAuth?.let { setRequestProperty("Proxy-Authorization", it) }
+                }
+                val parsed = try {
+                    if (conn.responseCode in 200..299) {
+                        val body = readResponseText(conn)
+                        val item = JSONObject(body).optJSONArray("items")?.optJSONObject(0)
+                        item?.let { SocialUrlClassifier.parseInstagramMediaJson(it, trimmed, DESKTOP_CHROME_UA) }
+                    } else null
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    conn.disconnect()
+                }
+                if (parsed != null) {
+                    return enrichMissingFileSizesFast(parsed, proxyConfig)
+                }
+            }
+        }
+
+        // Path 2: Direct HTML fetch (works for /reel/, /reels/, /p/, /tv/, /share/reel/, instagr.am)
+        val htmlResp = fetchFastPage(
+            url = trimmed,
+            headers = buildChromeDocumentHeaders(),
+            cookiesFile = cookiesFile,
+            proxyConfig = proxyConfig,
+            connectTimeoutMs = 4000,
+            readTimeoutMs = 6000
+        )
+        if (htmlResp != null) {
+            htmlResp.setCookies["csrftoken"]?.takeIf { it.isNotBlank() }?.let { cachedIgCsrf = it }
+            htmlResp.setCookies["mid"]?.takeIf { it.isNotBlank() }?.let { cachedIgMid = it }
+            Regex("""\["LSD",\[\],\{"token":"([^"]+)" """.trim()).find(htmlResp.body)?.groupValues?.getOrNull(1)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { cachedIgLsd = it }
+            if (htmlResp.statusCode in 200..299 && !isInstagramLoginRedirectUrl(htmlResp.finalUrl)) {
+                SocialUrlClassifier.parseInstagramHtml(htmlResp.body, htmlResp.finalUrl, DESKTOP_CHROME_UA)?.let {
+                    return enrichMissingFileSizesFast(it, proxyConfig)
+                }
+            }
+        }
+
+        // Path 3: Polaris logged-out GraphQL query fallback
+        val resolvedUrl = htmlResp?.finalUrl ?: trimmed
+        val shortcode = SocialUrlClassifier.extractInstagramShortcode(resolvedUrl)
+            ?: SocialUrlClassifier.extractInstagramShortcode(trimmed)
+            ?: return null
+        val mediaId = SocialUrlClassifier.instagramShortcodeToMediaId(shortcode) ?: return null
+        val lsd = cachedIgLsd ?: "AVqbxe3J_YA"
+        val csrf = htmlResp?.setCookies?.get("csrftoken") ?: cachedIgCsrf.orEmpty()
+        val mid = htmlResp?.setCookies?.get("mid") ?: cachedIgMid.orEmpty()
+        val sessionPairs = buildList {
+            if (csrf.isNotBlank()) add("csrftoken=$csrf")
+            if (mid.isNotBlank()) add("mid=$mid")
+        }.joinToString("; ")
+        val gqlCookies = mergeCookieHeaders(igCookieHeader, sessionPairs)
+
+        val payload = listOf(
+            "lsd" to lsd,
+            "fb_api_caller_class" to "RelayModern",
+            "fb_api_req_friendly_name" to "PolarisLoggedOutDesktopWWWPostRootContentQuery",
+            "server_timestamps" to "true",
+            "variables" to JSONObject().put("media_id", mediaId).toString(),
+            "doc_id" to "27130156389949648"
+        ).joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+
+        val gqlConn = (URL("https://www.instagram.com/api/graphql").openConnection(proxy) as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 4000
+            readTimeout = 5000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", DESKTOP_CHROME_UA)
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("X-IG-App-ID", "936619743392459")
+            setRequestProperty("X-ASBD-ID", "359341")
+            setRequestProperty("X-IG-WWW-Claim", "0")
+            setRequestProperty("X-FB-Friendly-Name", "PolarisLoggedOutDesktopWWWPostRootContentQuery")
+            setRequestProperty("X-FB-LSD", lsd)
+            if (csrf.isNotBlank()) setRequestProperty("X-CSRFToken", csrf)
+            setRequestProperty("X-Requested-With", "XMLHttpRequest")
+            setRequestProperty("Origin", "https://www.instagram.com")
+            setRequestProperty("Referer", "https://www.instagram.com/reel/$shortcode/")
+            setRequestProperty("Sec-Fetch-Dest", "empty")
+            setRequestProperty("Sec-Fetch-Mode", "cors")
+            setRequestProperty("Sec-Fetch-Site", "same-origin")
+            gqlCookies?.let { setRequestProperty("Cookie", it) }
+            proxyAuth?.let { setRequestProperty("Proxy-Authorization", it) }
+        }
+        return try {
+            gqlConn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (gqlConn.responseCode !in 200..299) return null
+            val body = readResponseText(gqlConn)
+            if (!body.trimStart().startsWith("{")) return null
+            val mediaNode = JSONObject(body).optJSONObject("data")?.optJSONObject("xig_polaris_media") ?: return null
+            val parsed = SocialUrlClassifier.parseInstagramMediaJson(mediaNode, resolvedUrl, DESKTOP_CHROME_UA) ?: return null
+            enrichMissingFileSizesFast(parsed, proxyConfig)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            gqlConn.disconnect()
+        }
+    }
+
+    private suspend fun tryFastFacebookExtract(
+        trimmed: String,
+        cookiesFile: File?,
+        proxyConfig: ProxyConfig?
+    ): ExtractedSocialInfo? {
+        val resp = fetchFastPage(
+            url = trimmed,
+            headers = buildChromeDocumentHeaders(),
+            cookiesFile = cookiesFile,
+            proxyConfig = proxyConfig,
+            connectTimeoutMs = 4000,
+            readTimeoutMs = 6000,
+            rewriteFacebookMobileHost = true
+        ) ?: return null
+        if (resp.statusCode !in 200..299) return null
+        val parsed = SocialUrlClassifier.parseFacebookHtml(resp.body, resp.finalUrl, DESKTOP_CHROME_UA) ?: return null
+        return enrichMissingFileSizesFast(parsed, proxyConfig)
+    }
+
     private fun buildProbeMetadata(trimmed: String, info: ExtractedSocialInfo, startNs: Long): ProbeMetadata {
         val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
         val options = SocialUrlClassifier.buildFormatOptions(info.formats, info.durationSeconds)
@@ -2074,6 +3062,22 @@ class SocialMediaExtractor(private val context: Context) {
 
         if (SocialUrlClassifier.isYouTubeUrl(trimmed)) {
             tryFastYouTubeExtract(trimmed, proxyConfig)?.let { fastInfo ->
+                val metadata = buildProbeMetadata(trimmed, fastInfo, startNs)
+                probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+                extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fastInfo, System.currentTimeMillis())
+                return@withContext metadata
+            }
+        }
+        if (SocialUrlClassifier.isInstagramUrl(trimmed)) {
+            tryFastInstagramExtract(trimmed, cookiesFile, proxyConfig)?.let { fastInfo ->
+                val metadata = buildProbeMetadata(trimmed, fastInfo, startNs)
+                probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
+                extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fastInfo, System.currentTimeMillis())
+                return@withContext metadata
+            }
+        }
+        if (SocialUrlClassifier.isFacebookUrl(trimmed)) {
+            tryFastFacebookExtract(trimmed, cookiesFile, proxyConfig)?.let { fastInfo ->
                 val metadata = buildProbeMetadata(trimmed, fastInfo, startNs)
                 probeMemoryCache[cacheKey] = CachedProbeEntry(metadata, System.currentTimeMillis())
                 extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fastInfo, System.currentTimeMillis())
@@ -2645,6 +3649,7 @@ class SocialMediaExtractor(private val context: Context) {
         speedLimitBytesPerSec: Long,
         workerCount: Int,
         proxyUrl: String?,
+        cookiesFile: File? = null,
         proxyConfig: ProxyConfig?,
         expectedTotalBytesHint: Long?,
         isCancelled: () -> Boolean,
@@ -2664,13 +3669,20 @@ class SocialMediaExtractor(private val context: Context) {
             } else {
                 null
             }
-            if (info == null && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
-                info = tryFastYouTubeExtract(
-                    trimmed = trimmedUrl,
-                    proxyConfig = proxyConfig,
-                    forceFreshVisitorData = refreshPass >= 1,
-                    skipVisionOs = refreshPass >= 2
-                )?.also { fresh ->
+            if (info == null) {
+                info = when {
+                    SocialUrlClassifier.isYouTubeUrl(trimmedUrl) -> tryFastYouTubeExtract(
+                        trimmed = trimmedUrl,
+                        proxyConfig = proxyConfig,
+                        forceFreshVisitorData = refreshPass >= 1,
+                        skipVisionOs = refreshPass >= 2
+                    )
+                    SocialUrlClassifier.isInstagramUrl(trimmedUrl) && refreshPass <= 1 ->
+                        tryFastInstagramExtract(trimmedUrl, cookiesFile, proxyConfig)
+                    SocialUrlClassifier.isFacebookUrl(trimmedUrl) && refreshPass <= 1 ->
+                        tryFastFacebookExtract(trimmedUrl, cookiesFile, proxyConfig)
+                    else -> null
+                }?.also { fresh ->
                     extractedInfoMemoryCache[cacheKey] = CachedExtractedInfo(fresh, System.currentTimeMillis())
                 }
             }
@@ -2877,10 +3889,14 @@ class SocialMediaExtractor(private val context: Context) {
                     "FetchBirdDirect",
                     "Direct pass $refreshPass failed for $downloadId: ${t.javaClass.simpleName}: ${t.message}"
                 )
-                if (refreshPass < 2 && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
-                    // Preserve partial files and .fbstate checkpoints while refreshing expired CDN URLs / visitorData
-                    cachedVisitorData = null
-                    visitorDataFetchedAtMs = 0L
+                val canRefresh = (refreshPass < 2 && SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) ||
+                    (refreshPass == 0 && (SocialUrlClassifier.isInstagramUrl(trimmedUrl) || SocialUrlClassifier.isFacebookUrl(trimmedUrl)))
+                if (canRefresh) {
+                    // Preserve partial files and .fbstate checkpoints while refreshing expired CDN URLs / session tokens
+                    if (SocialUrlClassifier.isYouTubeUrl(trimmedUrl)) {
+                        cachedVisitorData = null
+                        visitorDataFetchedAtMs = 0L
+                    }
                     extractedInfoMemoryCache.remove(cacheKey)
                     runCatching { infoCacheFile(trimmedUrl).delete() }
                     delay(300L * (refreshPass + 1))
@@ -2931,6 +3947,7 @@ class SocialMediaExtractor(private val context: Context) {
                 speedLimitBytesPerSec = speedLimitBytesPerSec,
                 workerCount = workerCount,
                 proxyUrl = proxyUrl,
+                cookiesFile = cookiesFile,
                 proxyConfig = proxyConfig,
                 expectedTotalBytesHint = expectedTotalBytesHint,
                 isCancelled = isCancelled,

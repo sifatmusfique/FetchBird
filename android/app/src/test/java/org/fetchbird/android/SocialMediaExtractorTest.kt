@@ -603,4 +603,173 @@ class SocialMediaExtractorTest {
             )
         )
     }
+
+    @Test
+    fun `extracts instagram shortcodes media ids and preserves facebook share urls`() {
+        assertTrue(SocialUrlClassifier.isFacebookUrl("https://www.facebook.com/watch/?v=10153231379946729"))
+        assertTrue(SocialUrlClassifier.isFacebookUrl("https://m.facebook.com/reel/1234567890"))
+        assertTrue(SocialUrlClassifier.isFacebookUrl("https://fb.watch/abcd1234/"))
+        assertFalse(SocialUrlClassifier.isFacebookUrl("https://youtu.be/abc"))
+
+        assertEquals(
+            "https://www.facebook.com/share/r/1AbCdEf/?mibextid=wwXIfr",
+            SocialUrlClassifier.normalizeSocialUrl("https://www.facebook.com/share/r/1AbCdEf/?mibextid=wwXIfr")
+        )
+        assertEquals(
+            "https://www.facebook.com/watch/?v=10153231379946729",
+            SocialUrlClassifier.normalizeSocialUrl("https://www.facebook.com/watch/?v=10153231379946729&fbclid=xyz123&utm_source=fb")
+        )
+
+        assertEquals("10153231379946729", SocialUrlClassifier.extractFacebookVideoId("https://www.facebook.com/watch/?v=10153231379946729"))
+        assertEquals("3676516585958356", SocialUrlClassifier.extractFacebookVideoId("https://www.facebook.com/radiokicksfm/videos/3676516585958356/"))
+        assertEquals("9988776655", SocialUrlClassifier.extractFacebookVideoId("https://www.facebook.com/reel/9988776655/"))
+        assertEquals("1035862816472149", SocialUrlClassifier.extractFacebookVideoId("https://m.facebook.com/story.php?story_fbid=1035862816472149&id=116132035111903"))
+
+        assertEquals("Chunk8-jurw", SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/reel/Chunk8-jurw/?igsh=abc"))
+        assertEquals("Chunk8-jurw", SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/instagram/reel/Chunk8-jurw/"))
+        assertEquals("aye83DjauH", SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/p/aye83DjauH/"))
+        assertEquals("Cop84x6u7CP", SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/reels/Cop84x6u7CP/"))
+        assertEquals("BkfuX9UB-eK", SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/tv/BkfuX9UB-eK/"))
+        assertEquals("aye83DjauH", SocialUrlClassifier.extractInstagramShortcode("https://instagr.am/p/aye83DjauH/"))
+        assertEquals(null, SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/share/reel/ABC123/"))
+        assertEquals(null, SocialUrlClassifier.extractInstagramShortcode("https://www.instagram.com/reels/audio/123456789/"))
+
+        assertEquals("2913440072144448240", SocialUrlClassifier.instagramShortcodeToMediaId("Chunk8-jurw"))
+        assertEquals("482584233761418119", SocialUrlClassifier.instagramShortcodeToMediaId("aye83DjauH"))
+        assertEquals("2913440072144448240", SocialUrlClassifier.instagramShortcodeToMediaId("Chunk8-jurw" + "a".repeat(28)))
+        assertEquals(null, SocialUrlClassifier.instagramShortcodeToMediaId("bad!code"))
+    }
+
+    @Test
+    fun `builds scoped non-expired cookie header from netscape cookie file`() {
+        val tmp = Files.createTempFile("fb_cookies_", ".txt").toFile()
+        try {
+            tmp.writeText(
+                """
+                # Netscape HTTP Cookie File
+                .instagram.com	TRUE	/	TRUE	2000000000	sessionid	old_sess
+                .instagram.com	TRUE	/	TRUE	2000000000	sessionid	new_sess
+                www.instagram.com	FALSE	/	TRUE	2000000000	csrftoken	abc123
+                .instagram.com	TRUE	/	TRUE	1000	expired_tok	dead
+                .facebook.com	TRUE	/	TRUE	2000000000	c_user	99999
+                """.trimIndent()
+            )
+            val igHdr = SocialUrlClassifier.buildCookieHeaderForHost(tmp, "www.instagram.com", nowEpochSec = 1_700_000_000L)
+            assertEquals("sessionid=new_sess; csrftoken=abc123", igHdr)
+            val fbHdr = SocialUrlClassifier.buildCookieHeaderForHost(tmp, "www.facebook.com", nowEpochSec = 1_700_000_000L)
+            assertEquals("c_user=99999", fbHdr)
+            assertEquals(null, SocialUrlClassifier.buildCookieHeaderForHost(tmp, "youtube.com", nowEpochSec = 1_700_000_000L))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun `parses iso duration and dash manifest with portrait normalization and html unescaping`() {
+        assertEquals(5L, SocialUrlClassifier.parseIsoDurationSeconds("PT0H0M4.967S"))
+        assertEquals(84L, SocialUrlClassifier.parseIsoDurationSeconds("PT1M23.5S"))
+        assertEquals(45L, SocialUrlClassifier.parseIsoDurationSeconds("PT45S"))
+        assertEquals(null, SocialUrlClassifier.parseIsoDurationSeconds("invalid"))
+
+        val xml = """
+            <MPD mediaPresentationDuration="PT0H0M12.4S">
+              <Period>
+                <AdaptationSet mimeType="video/mp4" maxFrameRate="30">
+                  <Representation id="v1" width="1080" height="1920" frameRate="30000/1001" bandwidth="3140618" FBContentLength="4800000">
+                    <BaseURL>https://video.cdn.example.com/v1080.mp4?a=1&amp;b=2</BaseURL>
+                  </Representation>
+                  <Representation id="v2" width="720" height="1280" bandwidth="1500000" FBContentLength="2200000">
+                    <BaseURL>https://video.cdn.example.com/v720.mp4?x=1&amp;y=2</BaseURL>
+                  </Representation>
+                </AdaptationSet>
+                <AdaptationSet mimeType="audio/mp4">
+                  <Representation id="a1" bandwidth="128000" FBContentLength="195000">
+                    <BaseURL>https://video.cdn.example.com/a.m4a?k=1&amp;t=2</BaseURL>
+                  </Representation>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        val (formats, dur) = SocialUrlClassifier.parseDashManifestFormats(xml, mapOf("User-Agent" to "UA"))
+        assertEquals(12L, dur)
+        assertEquals(3, formats.size)
+        val v1080 = formats.first { it.height == 1080 }
+        assertEquals("https://video.cdn.example.com/v1080.mp4?a=1&b=2", v1080.directUrl)
+        assertEquals(4_800_000L, v1080.fileSizeBytes)
+        assertEquals(30, v1080.fps)
+        assertTrue(v1080.hasVideo && !v1080.hasAudio)
+        val audio = formats.first { !it.hasVideo && it.hasAudio }
+        assertEquals("m4a", audio.ext)
+        assertEquals(195_000L, audio.fileSizeBytes)
+    }
+
+    @Test
+    fun `parses instagram data-sjs html silent dash guard and og-video fallback`() {
+        val sjsHtml = """
+            <html><head><title>IG</title></head><body>
+            <script type="application/json" data-sjs>{"require":[["RelayPrefetchedStreamCache",[],{"__bbox":{"result":{"data":{"xig_polaris_media":{"if_not_gated_logged_out":{"user":{"username":"nasa"},"caption":{"text":"Rocket launch\nMore details"},"original_width":720,"original_height":1280,"has_audio":true,"image_versions2":{"candidates":[{"url":"https://scontent.example.com/thumb.jpg"}]},"video_versions":[{"type":101,"url":"https://scontent.example.com/prog_720.mp4"}],"video_dash_manifest":"<MPD mediaPresentationDuration=\"PT0H0M10S\"><AdaptationSet mimeType=\"video/mp4\"><Representation width=\"720\" height=\"1280\" bandwidth=\"2000000\" FBContentLength=\"2500000\"><BaseURL>https://scontent.example.com/dash_only.mp4</BaseURL></Representation></AdaptationSet></MPD>"}}}}}}]]}</script>
+            </body></html>
+        """.trimIndent()
+        val parsed = SocialUrlClassifier.parseInstagramHtml(sjsHtml, "https://www.instagram.com/reel/Chunk8-jurw/", "TestUA")
+        assertNotNull(parsed)
+        assertEquals("Rocket launch", parsed!!.title)
+        assertEquals("nasa", parsed.uploader)
+        assertEquals(10L, parsed.durationSeconds)
+        assertEquals("https://scontent.example.com/thumb.jpg", parsed.thumbnail)
+        // Silent video-only DASH must NOT drop or override progressive video_versions
+        val plan = SocialUrlClassifier.selectDirectStreams(parsed.formats, SocialUrlClassifier.resolveFormatOption("best_hd"))
+        assertEquals("https://scontent.example.com/prog_720.mp4", plan?.video?.directUrl)
+        assertEquals(null, plan?.audio)
+
+        val ogHtml = """
+            <html><head>
+            <meta property="og:title" content="Classic Clip" />
+            <meta property="og:video:secure_url" content="https://scontent.example.com/og.mp4?foo=1&amp;bar=2" />
+            <meta property="og:video:width" content="640" />
+            <meta property="og:video:height" content="640" />
+            </head></html>
+        """.trimIndent()
+        val ogParsed = SocialUrlClassifier.parseInstagramHtml(ogHtml, "https://www.instagram.com/p/aye83DjauH/", "TestUA")
+        assertNotNull(ogParsed)
+        assertEquals("https://scontent.example.com/og.mp4?foo=1&bar=2", ogParsed!!.formats.first().directUrl)
+        assertEquals(640, ogParsed.formats.first().height)
+    }
+
+    @Test
+    fun `parses facebook data-sjs progressive and videoDeliveryResponseFragment dash html`() {
+        val fbProgHtml = """
+            <html><head>
+            <meta property="og:title" content="64K views · 1.3K reactions | How to share with friends | Facebook" />
+            <meta property="og:image" content="https://scontent.example.com/fb_thumb.jpg" />
+            </head><body>
+            <script type="application/json" data-sjs>{"id":"9999999","width":640,"height":360,"browser_native_sd_url":"https:\/\/video.example.com\/wrong_sidebar.mp4"}</script>
+            <script type="application/json" data-sjs>{"id":"10153231379946729","width":1920,"height":1080,"playable_duration_in_ms":74304,"owner":{"name":"Facebook"},"browser_native_sd_url":"https:\/\/video.example.com\/sd.mp4","browser_native_hd_url":"https:\/\/video.example.com\/hd.mp4"}</script>
+            </body></html>
+        """.trimIndent()
+        val parsedProg = SocialUrlClassifier.parseFacebookHtml(fbProgHtml, "https://www.facebook.com/watch/?v=10153231379946729", "TestUA")
+        assertNotNull(parsedProg)
+        assertEquals("How to share with friends", parsedProg!!.title)
+        assertEquals("Facebook", parsedProg.uploader)
+        assertEquals(74L, parsedProg.durationSeconds)
+        assertEquals("https://scontent.example.com/fb_thumb.jpg", parsedProg.thumbnail)
+        val hdPlan = SocialUrlClassifier.selectDirectStreams(parsedProg.formats, SocialUrlClassifier.resolveFormatOption("best_hd"))
+        assertEquals("https://video.example.com/hd.mp4", hdPlan?.video?.directUrl)
+        assertEquals(1080, hdPlan?.video?.height)
+        assertFalse(parsedProg.formats.any { it.directUrl?.contains("wrong_sidebar") == true })
+
+        val fbDashHtml = """
+            <html><head><title>Clip Title | Facebook</title></head><body>
+            <script type="application/json" data-sjs>{"videoDeliveryResponseFragment":{"videoDeliveryResponseResult":{"dash_manifests":[{"manifest_xml":"<MPD mediaPresentationDuration=\"PT0H0M20S\"><AdaptationSet mimeType=\"video/mp4\"><Representation width=\"1280\" height=\"720\" bandwidth=\"2500000\" FBContentLength=\"6000000\"><BaseURL>https://video.example.com/v720.mp4?a=1&amp;b=2</BaseURL></Representation></AdaptationSet><AdaptationSet mimeType=\"audio/mp4\"><Representation bandwidth=\"128000\" FBContentLength=\"320000\"><BaseURL>https://video.example.com/a.m4a</BaseURL></Representation></AdaptationSet></MPD>"}],"progressive_urls":[{"progressive_url":"https:\/\/video.example.com\/prog_sd.mp4","metadata":{"quality":"SD"}}]}}}</script>
+            </body></html>
+        """.trimIndent()
+        val parsedDash = SocialUrlClassifier.parseFacebookHtml(fbDashHtml, "https://www.facebook.com/reel/555123456/", "TestUA")
+        assertNotNull(parsedDash)
+        assertEquals("Clip Title", parsedDash!!.title)
+        assertEquals(20L, parsedDash.durationSeconds)
+        val opts = SocialUrlClassifier.buildFormatOptions(parsedDash.formats, parsedDash.durationSeconds)
+        assertTrue(opts.any { it.id == "720p" && it.approxSizeBytes != null })
+        val dashPlan = SocialUrlClassifier.selectDirectStreams(parsedDash.formats, SocialUrlClassifier.resolveFormatOption("720p"))
+        assertEquals("https://video.example.com/v720.mp4?a=1&b=2", dashPlan?.video?.directUrl)
+        assertEquals("https://video.example.com/a.m4a", dashPlan?.audio?.directUrl)
+    }
 }
